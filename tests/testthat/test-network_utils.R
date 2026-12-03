@@ -68,7 +68,7 @@ test_that("finalize_web_network derives exposure classes and keeps the supplied 
   N$pred_bike_vol <- c(1, 10, 100, 5)[seq_len(nrow(N))]
   N$pred_ped_vol <- c(3, 30, 300, 9)[seq_len(nrow(N))]
 
-  res <- finalize_web_network(L, N)
+  res <- finalize_web_network(L, N, exposure_class_breaks(L, N))
   expect_true(all(c("bicycle_exposure_class", "pedestrian_exposure_class",
                     "functional", "length_ft") %in% names(res$links)))
   expect_true(all(res$links$bicycle_exposure_class %in% c("Low", "Medium", "High")))
@@ -77,6 +77,66 @@ test_that("finalize_web_network derives exposure classes and keeps the supplied 
   expect_equal(res$links$functional[res$links$edge_uid == "e3"], "Local Road")
   # infra_type stays the bike-facility value, distinct from functional.
   expect_equal(res$links$infra_type[res$links$edge_uid == "e1"], "shared_arterial")
+})
+
+test_that("finalize_web_network sets intersection legs: 3 -> '3', 4+ -> '4+', degree 1-2 -> NA", {
+  L <- fixture_links() %>% build_topology_from_links() %>% `[[`("links")
+  L$functional <- "Local Road"; L$infra_type <- "quiet_street"
+  L$pred_bike_vol <- c(5, 50, 500); L$pred_ped_vol <- c(2, 20, 200)
+  pts <- st_sfc(lapply(1:5, function(i) st_point(c(i, 0))), crs = 3310)
+  N <- st_sf(node_id = paste0("n", 1:5), degree = 1:5, functional = "Local Road",
+             infra_type = "quiet_street", pred_bike_vol = c(1, 10, 100, 5, 50),
+             pred_ped_vol = c(3, 30, 300, 9, 90), geometry = pts)
+
+  res <- finalize_web_network(L, N, exposure_class_breaks(L, N))
+  expect_equal(res$nodes$legs, c(NA, NA, "3", "4+", "4+"))
+})
+
+# A small network for the exposure-class tests: 9 links with bike volumes 0..8
+# (plus a 0 that must be ignored) and nodes where only degree >= 3 count.
+exposure_fixture <- function() {
+  list(
+    links = data.frame(pred_bike_vol = c(0, 1:9), pred_ped_vol = c(0, 1:9) * 10),
+    nodes = data.frame(degree = c(1, 3, 3, 4, 2, 3),
+                       pred_bike_vol = c(999, 10, 20, 30, 999, 40),   # 999s are on degree 1-2 nodes
+                       pred_ped_vol  = c(999, 1, 2, 3, 999, 4))
+  )
+}
+
+test_that("exposure_class_breaks gives one row of cut points per location x mode (33rd/66th percentiles)", {
+  f <- exposure_fixture()
+  cut_points <- exposure_class_breaks(f$links, f$nodes)
+  expect_equal(nrow(cut_points), 4)
+  cut_row <- function(loc, mode) unname(unlist(cut_points[cut_points$location == loc & cut_points$mode == mode,
+                                                   c("low_medium", "medium_high")]))
+  expect_equal(cut_row("Roadway", "Bike"), unname(quantile(1:9, c(0.33, 0.66))))          # zeros ignored
+  expect_equal(cut_row("Intersection", "Bike"), unname(quantile(c(10, 20, 30, 40), c(0.33, 0.66))))  # degree >= 3 only
+})
+
+test_that("classify_exposure applies the cut points for a location and mode", {
+  f <- exposure_fixture()
+  cut_points <- exposure_class_breaks(f$links, f$nodes)
+  expect_equal(classify_exposure(c(0, 1, 5, 9, NA), cut_points, "Roadway", "Bike"),
+               c("Low", "Low", "Medium", "High", "Low"))
+  # Too few non-zero volumes -> no cut points -> everything Low
+  sparse <- exposure_class_breaks(data.frame(pred_bike_vol = c(0, 0, 5), pred_ped_vol = 0),
+                                  data.frame(degree = 3, pred_bike_vol = 1, pred_ped_vol = 1))
+  expect_true(is.na(sparse$low_medium[sparse$location == "Roadway" & sparse$mode == "Bike"]))
+  expect_equal(classify_exposure(c(1, 2), sparse, "Roadway", "Bike"), c("Low", "Low"))
+})
+
+test_that("finalize_web_network assigns exposure classes from the same cut-point table", {
+  L <- fixture_links() %>% build_topology_from_links() %>% `[[`("links")
+  L$functional <- "Local Road"; L$infra_type <- "quiet_street"
+  L$pred_bike_vol <- c(5, 50, 500); L$pred_ped_vol <- c(2, 20, 200)
+  N <- st_sf(node_id = paste0("n", 1:6), degree = c(1, 3, 3, 4, 2, 3), functional = "Local Road",
+             infra_type = "quiet_street", pred_bike_vol = c(999, 10, 20, 30, 999, 40),
+             pred_ped_vol = c(999, 1, 2, 3, 999, 4),
+             geometry = st_sfc(lapply(1:6, function(i) st_point(c(i, 0))), crs = 3310))
+  res <- finalize_web_network(L, N, exposure_class_breaks(L, N))
+  cut_points <- exposure_class_breaks(L, N)
+  expect_equal(res$nodes$bicycle_exposure_class, classify_exposure(N$pred_bike_vol, cut_points, "Intersection", "Bike"))
+  expect_equal(res$links$pedestrian_exposure_class, classify_exposure(L$pred_ped_vol, cut_points, "Roadway", "Walk"))
 })
 
 test_that("match_strava_to_osm joins osm attributes onto strava by osm_ref", {

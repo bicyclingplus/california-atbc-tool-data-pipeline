@@ -3,4 +3,4 @@
 # Tests use small synthetic inputs and do NOT touch the pipeline, Box data, or the
 # statewide network -- they run in seconds.
 library(testthat)
-testthat::test_dir("tests/testthat", stop_on_failure = TRUE)
+testthat::test_dir("C:/Users/Dillon/projects/california-atbc-tool-data-pipeline/tests/testthat", stop_on_failure = TRUE)

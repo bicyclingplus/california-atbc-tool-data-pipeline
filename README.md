@@ -47,6 +47,80 @@ Raw counts + Strava + context layers → enriched statewide network → ambient 
 
 Revisit when the exposure data (Strava, counts) move to later years.
 
+**Urban areas: 2020 Census Urban Areas** (TIGER/Line `tl_2020_us_uac20_corrected`,
+the June 2023 corrected release), downloaded and cached automatically by
+`get_urban_areas()` into `data_raw/census/urban_areas_2020/`. Urban areas are
+redrawn only after each decennial census, so the 2020 delineation is the current
+one for 2019–2023.
+
+## Safety lookup (Appendix A)
+
+The web tool estimates baseline bike/ped crashes, injuries and deaths per site as
+
+```
+exp(alpha) × V^0.4 × L
+```
+
+where V is the predicted daily bike or ped volume, L is length in miles (1 for
+intersections), and 0.4 is the safety-in-numbers exponent (Elvik & Goel 2019).
+`generate_localized_appendix_a()` (`src/functions/export.R`) builds the alpha
+lookup:
+
+- **Sites.** Road links; intersections are nodes where 3 or more links meet.
+  Crashes flagged as intersection crashes snap to the nearest such node, all
+  others to the nearest link.
+- **Bins.** Volume class (Low/Medium/High) × functional class (Major/Minor/Local
+  Road) × urban/rural, plus legs (3 / 4+) at intersections.
+- **Alphas.** Each alpha comes from a Poisson regression on bin totals with offset
+  log(5 years × Σ L·V^0.4), so the exponent stays 0.4 and every bin gets a finite
+  alpha. Terms: volume + road type × urban (+ legs). Intersection deaths drop the
+  road type × urban interaction because there are too few rural intersection
+  deaths to split by road type. Crashes, injuries and deaths are separate fits.
+  The terms are set in `ALPHA_MODEL_TERMS`; the model is `fit_alpha_model()`
+  (both in `src/functions/modeling.R`).
+- **Outputs.**
+  - `appendix_a_links.csv`: key `Mode × Exposure Class × Functional Class × Urban/Rural`,
+    then `Prevalence (miles)` and the three alphas (8 columns).
+  - `appendix_a_nodes.csv`: the same keys plus `Legs`, then `Prevalence (count)` and
+    the three alphas (9 columns).
+  - `appendix_a_factors.csv`: each model multiplier (exp of each coefficient), e.g. the rural
+    factor, as documentation of the table.
+
+  The tables cover every key combination.
+- **Network exports.** `links.geojson` carries `urban`. `nodes.geojson` carries
+  `urban` and `legs`: "3", "4+", or empty for degree 1–2 nodes, which are not
+  intersections. Node `degree` is used inside the pipeline but not exported.
+- **New paths (context blocks).** `context_blocks.geojson` carries only what the
+  tool reads for a drawn path: the new-path volumes `pred_bike_vol_newpath` /
+  `pred_ped_vol_newpath`, and the alphas a new path would get in each block, in
+  18 columns named
+  `alpha_<bike|ped>_<link|int3|int4>_<crash|injury|death>`. A new path is treated
+  as a Local Road off-street path, as for the Track B volumes. Its urban/rural
+  status comes from the block. Its volume class comes from the block's
+  `pred_*_vol_newpath`, classified with the cut points below. `int3` / `int4` are
+  for a new intersection where 3 / 4+ links meet. A new path end points within 30 m
+  of an existing intersection is assumed to connect and uses the legs from that
+  intersection + 1. If the path end points are > 30 m from an existing intersection,
+  legs are assumed to be 3.
+
+### Volume (exposure) class cut points
+
+Low / Medium / High are the 33rd and 66th percentiles of non-zero predicted
+daily volume. Links use all links; intersections use nodes with degree ≥ 3
+(`exposure_class_breaks()` builds the cut-point table and `classify_exposure()`
+applies it; both in
+`network_utils.R`). Current values are:
+
+| Location | Mode | Low → Medium | Medium → High |
+|---|---|---|---|
+| Links | Bike | 47.4 | 104.1 |
+| Links | Walk | 82.2 | 208.6 |
+| Intersections | Bike | 76.9 | 169.7 |
+| Intersections | Walk | 85.8 | 211.6 |
+
+A volume at or below the first value is Low, at or below the second is Medium,
+and above it is High.
+
 ## Modeling bike and pedestrian demand
 
 See standalone README_modeleing.md for details
@@ -56,8 +130,8 @@ See standalone README_modeleing.md for details
 | File | Responsibility |
 |---|---|
 | `src/functions/network_utils.R` | Strava loader, OSM download/reclass, topology builder, link↔node volume mapping, web-network finalization |
-| `src/functions/enrichment.R` | SWITRS/weather loaders, base/crash/census enrichment, feature math, count snapping, web-block enrichment |
+| `src/functions/enrichment.R` | SWITRS/weather/urban-area loaders, base/crash/census enrichment, urban/rural flag, feature math, count snapping, web-block enrichment |
 | `src/functions/process_counts.R` | UCB + Caltrans + CAT Portal count loaders; HOD + seasonality AADT expansion |
 | `src/functions/ambient.R` | Ambient Strava raster (`build_strava_grid` → `.tif`, `extract_ambient` lookup) |
-| `src/functions/modeling.R` | LightGBM Tweedie train / predict / spatial-CV validate; predictor sets; network prediction |
-| `src/functions/export.R` | Web-tool exports (Appendix A; context blocks with precomputed Track B new-path volumes) |
+| `src/functions/modeling.R` | LightGBM Tweedie train / predict / spatial-CV validate; predictor sets; network prediction; Appendix A Poisson alpha model (`ALPHA_MODEL_TERMS`, `fit_alpha_model`) |
+| `src/functions/export.R` | Web-tool exports (Appendix A safety lookup tables; context blocks with precomputed Track B new-path volumes and new-path safety alphas) |

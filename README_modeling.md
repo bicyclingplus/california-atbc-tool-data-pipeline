@@ -61,7 +61,7 @@ This rule produces an asymmetry between the modes. For the bicycle models a heav
 
 ## Network Prediction
 
-The models are applied within the pipeline and their predictions are written to GeoJSON network layers. The new-facility models (Track B) are also applied within the pipeline: for a new off-street path the four facility predictors (`infra_type`, `functional`, `is_paved`, `speed_limit`) are held at fixed constants — they carry only a few percent of model gain — so each block's prediction is effectively a function of location. Those predictions are precomputed per context block and written as `pred_bike_vol_newpath` / `pred_ped_vol_newpath` columns on `context_blocks.geojson` (see `prepare_and_export_web_blocks()` in `src/functions/export.R`). The web tool spatially joins a drawn feature to a block and reads the value.
+The models are applied within the pipeline and their predictions are written to GeoJSON network layers. The new-facility models (Track B) are also applied within the pipeline: for a new off-street path the four facility predictors (`infra_type`, `functional`, `is_paved`, `speed_limit`) are held at fixed constants so each block's prediction is effectively a function of location. Those predictions are precomputed per context block and written as `pred_bike_vol_newpath` / `pred_ped_vol_newpath` columns on `context_blocks.geojson` (see `prepare_and_export_web_blocks()` in `src/functions/export.R`). The web tool spatially joins a drawn feature to a block and reads the value. The model inputs used to compute these predictions are not exported; the block carries only the new-path volumes and the new-path safety alphas (see README.md, Safety lookup).
 
 ---
 
