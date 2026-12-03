@@ -1,0 +1,290 @@
+# Tests for the monetization check (src/run_monetization.R, report Sections 7.1-7.6)
+#
+# Compares the lookup tables with the raw data, and each module with values worked out
+# from the report equations. Prints PASS / FAIL for each check.
+#
+# Run after src/config.R and src/run_monetization.R. Reads the lookup tables in
+# data_processed/monetization and writes nothing there. It replaces the project inputs
+# in the R session with TEST VALUES, so run run_monetization.R again before using them.
+library(tidyverse)
+
+monetization_dir <- paste0(project_src,"/monetization")
+
+source(file.path(monetization_dir, "parameters.R"))
+
+n_pass <- 0
+n_fail <- 0
+
+check <- function(description, condition) {
+  if (isTRUE(condition)) {
+    cat("PASS:", description, "\n")
+    n_pass <<- n_pass + 1
+  } else {
+    cat("FAIL:", description, "\n")
+    n_fail <<- n_fail + 1
+  }
+}
+
+near_rel <- function(a, b, tol = 1e-8) abs(a - b) <= tol * pmax(1, abs(b))
+
+run_module <- function(file) source(file.path(monetization_dir, file))
+
+# ---------------------------------------------------------------------------
+cat("\n== Lookup table: tract population by age and sex ==\n")
+acs_table <- read_csv(acs_file, show_col_types = FALSE, col_types = cols(GEO_ID = col_character()))
+
+# Age groups worked out from the census column labels, not from prep_lookups.R
+acs_labels <- read_csv("data_raw/census/acs_2023_B01001/Column-Metadata.csv", show_col_types = FALSE)
+names(acs_labels)[1:2] <- c("variable", "label")
+acs_labels <- acs_labels %>%
+  filter(str_detect(label, "^Estimate!!Total:!!(Male|Female):!!")) %>%
+  mutate(sex       = str_extract(label, "Male|Female"),
+         age_label = str_remove(label, "^.*!!"),
+         age_low   = if_else(age_label == "Under 5 years", 0, as.numeric(str_extract(age_label, "^[0-9]+"))),
+         sex_age   = paste(sex, cut(age_low, age_breaks, labels = age_labels, right = FALSE)))
+check("46 census age columns (23 per sex)", nrow(acs_labels) == 46)
+
+acs_expected <- read_csv(raw_acs_file, show_col_types = FALSE) %>%
+  mutate(GEO_ID = str_remove(GEO_ID, "^1400000US0")) %>%
+  select(GEO_ID, all_of(acs_labels$variable)) %>%
+  pivot_longer(-GEO_ID, names_to = "variable", values_to = "population") %>%
+  left_join(acs_labels %>% select(variable, sex_age), by = "variable") %>%
+  group_by(GEO_ID, sex_age) %>%
+  summarise(expected = sum(population), .groups = "drop")
+
+acs_compare <- acs_table %>%
+  select(GEO_ID, matches("^(Male|Female) ")) %>%
+  pivot_longer(-GEO_ID, names_to = "sex_age", values_to = "population") %>%
+  left_join(acs_expected, by = c("GEO_ID", "sex_age"))
+check("36 sex x age columns", n_distinct(acs_compare$sex_age) == 36)
+check("every tract x sex x age population matches the census column labels",
+      all(acs_compare$population == acs_compare$expected))
+check("tract IDs are 10 digits, no leading zero, no duplicates",
+      all(str_detect(acs_table$GEO_ID, "^6[0-9]{9}$")) & !any(duplicated(acs_table$GEO_ID)))
+
+# ---------------------------------------------------------------------------
+cat("\n== Lookup table: safety by age and sex ==\n")
+safety_table <- read_csv(gbd_safety_file, show_col_types = FALSE)
+
+check("36 rows (2 modes x 18 age groups), no missing values",
+      nrow(safety_table) == 36 & !any(is.na(safety_table)))
+check("YLD and w_sam columns present",
+      all(c("Male_YLDs", "Female_YLDs", "Male_YLDs_per_case", "Female_YLDs_per_case",
+            "Male_w_sam", "Female_w_sam") %in% names(safety_table)))
+check("YLDs per case = YLD rate / incidence rate",
+      all(near_rel(safety_table$Male_YLDs_per_case,   safety_table$Male_YLDs   / safety_table$Male_Incidence)) &
+      all(near_rel(safety_table$Female_YLDs_per_case, safety_table$Female_YLDs / safety_table$Female_Incidence)))
+check("YLDs are not larger than DALYs",
+      all(safety_table$Male_YLDs <= safety_table$Male_DALYs) & all(safety_table$Female_YLDs <= safety_table$Female_DALYs))
+
+w_sums <- safety_table %>% group_by(cause) %>% summarise(w = sum(Male_w_sam + Female_w_sam))
+check("w_sam sums to 1 for each mode, over both sexes and all ages", all(near_rel(w_sums$w, 1)))
+
+# The data pipeline has its own copy of the w_sam rules (src/functions/export.R)
+if (exists("summarize_injury_age_sex")) {
+  tmp <- tempfile(fileext = ".csv")
+  summarize_injury_age_sex(raw_switrs_file, tmp)
+  w_pipeline <- read_csv(tmp, show_col_types = FALSE) %>%
+    select(cause, age, sex, share) %>%
+    pivot_wider(names_from = sex, values_from = share)
+  w_compare <- left_join(safety_table, w_pipeline, by = c("cause", "age"))
+  check("w_sam matches summarize_injury_age_sex() in export.R",
+        all(near_rel(w_compare$Male_w_sam, w_compare$Male, 1e-12)) &
+        all(near_rel(w_compare$Female_w_sam, w_compare$Female, 1e-12)))
+} else {
+  cat("SKIP: w_sam against summarize_injury_age_sex() (run src/config.R first)\n")
+}
+
+# ---------------------------------------------------------------------------
+cat("\n== Results of the last run ==\n")
+benefits <- read_csv(benefits_file, show_col_types = FALSE)
+check("6 rows (2 horizons x 3 effect sizes), no missing values", nrow(benefits) == 6 & !any(is.na(benefits)))
+check("Total = GHG + air quality + physical activity + safety",
+      all(near_rel(benefits$Total_USD, benefits$GHG_b_CO2e + benefits$AQB_PM25 + benefits$HB_total + benefits$SB_k)))
+
+# Totals for the test case that ships in project_inputs.R
+if (all(benefits$project == "Shasta test case")) {
+  expected_totals <- tribble(
+    ~Y, ~k,        ~expected,
+    1,  "low",     90445.36,
+    1,  "average", 383438.69,
+    1,  "high",    767220.67,
+    20, "low",     1278435.60,
+    20, "average", 5419863.81,
+    20, "high",    10844599.83)
+  totals <- left_join(expected_totals, benefits, by = c("Y", "k"))
+  check("Shasta test case totals", all(abs(totals$Total_USD - totals$expected) < 0.01))
+} else {
+  cat("SKIP: Shasta test case totals (the last run was another project)\n")
+}
+
+# ---------------------------------------------------------------------------
+# Test inputs for the modules (not a real project)
+# ---------------------------------------------------------------------------
+project_county     <- "Shasta"
+project_start_year <- 2025
+E_CO2e_annual      <- 1        # 1 tonne per year
+E_PM25_annual      <- 1        # 1 tonne per year
+
+daily_bmt           <- 100
+daily_wmt           <- 50
+bicycling_1yrs_mmet <- 10000
+walking_1yrs_mmet   <- 8000
+biking_tracts  <- c("6089010300", "6089010900", "6089011300")
+walking_tracts <- c("6089010300")
+
+# average: 1 bike death avoided;  high: 1 bike injury avoided;  low: nothing
+safety_outcomes <- expand_grid(mode = c("Biking", "Walking"), outcome = c("death", "injury"), k = k_list) %>%
+  mutate(OC = case_when(mode == "Biking" & outcome == "death"  & k == "average" ~ 1,
+                        mode == "Biking" & outcome == "injury" & k == "high"    ~ 1,
+                        TRUE ~ 0))
+
+annuity_20 <- (1 - 1.04^-20) / 0.04   # 13.5903
+
+# ---------------------------------------------------------------------------
+cat("\n== Discounting ==\n")
+check("pv_sum(1, 20, 0.04) = 13.5903", near_rel(pv_sum(1, 20, 0.04), annuity_20))
+check("pv_sum(1, 1, 0.04) = 1 / 1.04", near_rel(pv_sum(1, 1, 0.04), 1 / 1.04))
+
+# ---------------------------------------------------------------------------
+cat("\n== GHG (7.1) ==\n")
+run_module("ghg.R")
+
+# SCC for a tonne emitted in a given year, 2025 USD
+scc_by_hand <- function(year) 185 * 1.223161 * 1.02^(year - 2020)
+check("SCC for 2020 emissions = 185 x 1.223161 (2020 to 2025 USD, GDP deflator)",
+      near_rel(scc_table$SCC_2025USD_per_tonne[scc_table$year == 2020], 226.2848, tol = 1e-6))
+check("SCC grows 2% per year of emission from 2020",
+      all(near_rel(scc_table$SCC_2025USD_per_tonne, scc_by_hand(scc_table$year), tol = 1e-6)))
+check("VSL = $14.2M (U.S. DOT, 2025 base year)", VSL == 14200000)
+check("Y = 1: 1 tonne -> SCC_2025 / 1.04",
+      near_rel(ghg_results$GHG_b_CO2e[ghg_results$Y == 1], scc_by_hand(2025) / 1.04, tol = 1e-6))
+check("Y = 20: 1 tonne/yr -> sum of SCC_y / 1.04^y, 2025-2044",
+      near_rel(ghg_results$GHG_b_CO2e[ghg_results$Y == 20], sum(scc_by_hand(2025:2044) / 1.04^(1:20)), tol = 1e-6))
+
+E_CO2e_annual <- 1:20   # one value per year
+run_module("ghg.R")
+check("Yearly values: sum of y * SCC_y / 1.04^y",
+      near_rel(ghg_results$GHG_b_CO2e[ghg_results$Y == 20], sum(1:20 * scc_by_hand(2025:2044) / 1.04^(1:20)), tol = 1e-6))
+E_CO2e_annual <- 1
+
+project_start_year <- 2045   # runs past 2050
+run_module("ghg.R")
+check("No missing values when the analysis runs past 2050", all(!is.na(ghg_results$GHG_b_CO2e)))
+
+project_start_year <- 2070   # runs past the SCC table
+run_module("ghg.R")
+check("Years outside the SCC table give NA, not a partial sum",
+      is.na(ghg_results$GHG_b_CO2e[ghg_results$Y == 20]))
+project_start_year <- 2025
+run_module("ghg.R")          # restore results for the total check
+
+# ---------------------------------------------------------------------------
+cat("\n== PM2.5 (7.2) ==\n")
+run_module("air_quality.R")
+
+c_2025 <- 0.048 / 0.9071847
+check("c_2025 = 0.048 / 0.9071847 deaths per tonne",
+      near_rel(pm25_full_table$c_y[pm25_full_table$year == 2025], c_2025))
+check("c_2027 interpolated between 2025 and 2030",
+      near_rel(pm25_full_table$c_y[pm25_full_table$year == 2027], (0.048 + 2 / 5 * (0.051 - 0.048)) / 0.9071847))
+check("Y = 1: 1 tonne -> c_2025 * VSL / 1.04",
+      near_rel(aqb_results$AQB_PM25[aqb_results$Y == 1], c_2025 * VSL / 1.04))
+
+project_start_year <- 2045
+run_module("air_quality.R")
+check("Years after 2050 use the 2050 value",
+      near_rel(pm25_table$c_y[pm25_table$year == 2060], 0.062862 / 0.9071847))
+check("No missing values when the analysis runs past 2050", all(!is.na(pm25_table$c_y)))
+project_start_year <- 2025
+run_module("air_quality.R")  # restore results for the total check
+
+# ---------------------------------------------------------------------------
+cat("\n== Physical activity (7.3) ==\n")
+run_module("physical_activity.R")
+
+check("7.3.1: P_bike = daily BMT / 1.9", near_rel(project_bicycling_population, 100 / 1.9))
+check("7.3.2: dMMHW_bike = mMET / (365 * P) * 7",
+      near_rel(weekly_biking_mmet_per_capita, 10000 / (365 * 100 / 1.9) * 7))
+check("7.3.3: final mMHW = baseline + project (below cap)",
+      near_rel(final_biking_mmet, 2.43 + weekly_biking_mmet_per_capita))
+
+colon <- rr_table %>% filter(cause_name == "Colon and rectum cancer")
+check("7.3.3: RRR colon = 1 - 0.994^(final - 2.43)",
+      near_rel(colon$rrr_bike, 1 - 0.994^(final_biking_mmet - 2.43)))
+check("7.3.3: RRR = 1 - RR_proj / RR_base (all diseases)",
+      all(near_rel(rr_table$rrr_walk, 1 - rr_table$rr_with_project_walk / rr_table$rr_baseline)))
+check("7.3.3: hypertensive heart disease excluded",
+      !("Hypertensive heart disease" %in% rr_table$cause_name) &
+      !("Hypertensive heart disease" %in% gbd_by_age_sex$cause))
+check("7.3.3: 8 diseases", nrow(rr_table) == 8)
+
+check("7.3.4: bike population fractions sum to 1",
+      near_rel(sum(biking_pop_factors$Male_pop_factor + biking_pop_factors$Female_pop_factor), 1))
+check("7.3.4: walk population fractions sum to 1",
+      near_rel(sum(walking_pop_factors$Male_pop_factor + walking_pop_factors$Female_pop_factor), 1))
+check("7.3.4: q = 0.837", near_rel(proportion_insufficiently_active, 0.837))
+check("7.3.4-7.3.6: no missing values in DALYs recovered",
+      !any(is.na(dalys_recovered_bicycling)) & !any(is.na(dalys_recovered_walking)))
+
+one <- dalys_recovered_bicycling %>% filter(cause == "Ischemic heart disease", age == "60-64 years")
+check("7.3.4-7.3.6: one stratum by hand (IHD, male 60-64, bike)",
+      near_rel(one$Male_DALYs_recovered,
+               (one$Male_Incidence / 100000) * one$Male_pop_factor * (100 / 1.9) * 0.837 *
+                 (1 - 0.9764^(final_biking_mmet - 2.43)) * one$Male_DALYs_per_case))
+
+le_shasta <- unique(acs_table$`Life Expectancy`[acs_table$County == "Shasta"])
+check("7.3.7: V_DALY = VSL / (LE_Shasta - 40)", near_rel(V_DALY, VSL / (le_shasta - 40)))
+check("7.3.7: HB_total (Y = 1) = DALY_total * V_DALY / 1.04",
+      near_rel(hb_results$HB_total[hb_results$Y == 1], DALY_total * V_DALY / 1.04))
+check("7.3.7: HB_total (Y = 20) = DALY_total * V_DALY * 13.5903",
+      near_rel(hb_results$HB_total[hb_results$Y == 20], DALY_total * V_DALY * annuity_20))
+
+bicycling_1yrs_mmet <- 1e7   # very large -> cap binds
+run_module("physical_activity.R")
+check("7.3.3: total weekly mMET capped at 10", near_rel(final_biking_mmet, 10))
+check("7.3.3: RRR at the cap = 1 - RR^(10 - 2.43)",
+      near_rel(rr_table$rrr_bike[rr_table$cause_name == "Stroke"], 1 - 0.9697^(10 - 2.43)))
+bicycling_1yrs_mmet <- 10000
+run_module("physical_activity.R")   # restore results for the total check
+
+# ---------------------------------------------------------------------------
+cat("\n== Safety (7.5) ==\n")
+run_module("safety.R")
+
+safety_value <- function(k, Y) safety_results$SB_k[safety_results$k == k & safety_results$Y == Y]
+bike <- safety_table %>% filter(cause == "Cyclist road injuries")
+bike_yld <- sum(bike$Male_w_sam   * bike$Male_YLDs   / bike$Male_Incidence) +
+            sum(bike$Female_w_sam * bike$Female_YLDs / bike$Female_Incidence)
+
+check("V_DALY matches Section 7.3.7", near_rel(V_DALY, VSL / (le_shasta - 40)))
+check("low: zero outcomes -> 0", all(safety_results$SB_k[safety_results$k == "low"] == 0))
+check("average, Y = 1: 1 death avoided -> VSL / 1.04", near_rel(safety_value("average", 1), VSL / 1.04))
+check("average, Y = 20: 1 death/yr avoided -> VSL * 13.5903", near_rel(safety_value("average", 20), VSL * annuity_20))
+check("high, Y = 1: 1 bike injury avoided -> V_DALY * sum(w * d) / 1.04",
+      near_rel(safety_value("high", 1), VSL / (le_shasta - 40) * bike_yld / 1.04))
+check("YLD per injury is below 1 year (sanity check)", all(injury_value$YLD_per_injury < 1))
+
+# ---------------------------------------------------------------------------
+cat("\n== Total (7.6) ==\n")
+ghg_by_k <- expand_grid(k = k_list, ghg_results)
+aqb_by_k <- expand_grid(k = k_list, aqb_results)
+hb_by_k  <- expand_grid(k = k_list, hb_results)
+run_module("total_benefit.R")
+check("Total has 6 rows (2 horizons x 3 effect sizes)", nrow(total_results) == 6)
+check("average, Y = 1: sum of the four benefits",
+      near_rel(total_results$Total_USD[total_results$k == "average" & total_results$Y == 1],
+               (scc_by_hand(2025) + c_2025 * VSL + DALY_total * V_DALY + VSL) / 1.04, tol = 1e-6))
+
+# ---------------------------------------------------------------------------
+cat("\n== Input errors ==\n")
+E_CO2e_annual <- NA
+err <- tryCatch({ run_module("ghg.R"); "no error" }, error = function(e) conditionMessage(e))
+check("A missing input stops with a message", grepl("Fill in these inputs", err))
+E_CO2e_annual <- 1
+
+biking_tracts <- "06089010300"   # leading zero
+err <- tryCatch({ run_module("physical_activity.R"); "no error" }, error = function(e) conditionMessage(e))
+check("A tract ID that isn't in the table stops with a message", grepl("Tracts not in the ACS table", err))
+
+cat("\n", n_pass, "passed,", n_fail, "failed\n")
