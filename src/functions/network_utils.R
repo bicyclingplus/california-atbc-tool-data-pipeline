@@ -336,8 +336,51 @@ map_volumes_across_network <- function(links, nodes) {
   return(list(links = links_updated, nodes = nodes_updated))
 }
 
+#' Exposure-class (Low / Medium / High) cut points for the web network, by
+#' location and mode: the 33rd and 66th percentiles of non-zero predicted daily
+#' volume. Links use all links; intersections use nodes with degree >= 3.
+#' finalize_web_network() and the context blocks (add_block_alphas) both classify
+#' with this one table, so their classes always match. Cut points are NA when a
+#' group has fewer than 3 non-zero volumes.
+exposure_class_breaks <- function(links, nodes) {
+  cuts <- function(v) {
+    v <- v[v > 0 & !is.na(v)]
+    if (length(v) < 3) return(c(NA_real_, NA_real_))
+    unname(stats::quantile(v, probs = c(0.33, 0.66)))
+  }
+  int <- nodes$degree >= 3
+  b <- rbind(cuts(links$pred_bike_vol), cuts(links$pred_ped_vol),
+             cuts(nodes$pred_bike_vol[int]), cuts(nodes$pred_ped_vol[int]))
+  tibble::tibble(
+    location    = c("Roadway", "Roadway", "Intersection", "Intersection"),
+    mode        = c("Bike", "Walk", "Bike", "Walk"),
+    low_medium  = b[, 1],
+    medium_high = b[, 2]
+  )
+}
+
+#' Classify volumes as "Low" / "Medium" / "High" using the cut points for
+#' `location` ("Roadway" / "Intersection") and `mode` ("Bike" / "Walk") in the
+#' `cut_points` table from exposure_class_breaks(). NA volumes, or missing cut
+#' points, default to "Low".
+classify_exposure <- function(volume, cut_points, location, mode) {
+  row <- cut_points[cut_points$location == location & cut_points$mode == mode, ]
+  low_medium  <- row$low_medium     # Low / Medium boundary
+  medium_high <- row$medium_high    # Medium / High boundary
+  if (all(volume == 0, na.rm = TRUE) || anyNA(c(low_medium, medium_high))) {
+    return(rep("Low", length(volume)))
+  }
+  classes <- as.character(cut(volume,
+                              breaks = c(-Inf, low_medium, medium_high, Inf),
+                              labels = c("Low", "Medium", "High"),
+                              include.lowest = TRUE))
+  classes[is.na(classes)] <- "Low"
+  classes
+}
+
 #' Setup network for web with only necessary fields
-finalize_web_network <- function(links, nodes) {
+#' @param cut_points exposure-class cut-point table from exposure_class_breaks()
+finalize_web_network <- function(links, nodes, cut_points) {
   require(dplyr)
   require(sf)
 
@@ -346,36 +389,14 @@ finalize_web_network <- function(links, nodes) {
   # (bike facility). Links keep their own functional class; nodes inherit the highest
   # functional class of the links they touch (set in prep_network_topology).
 
-  # --- Helper: Exposure Class Calculation (Low/Medium/High) ---
-  get_exposure_class <- function(vec, ref = vec) {
-    # Default to Low if all values are 0 or NA
-    if(all(vec == 0, na.rm = TRUE)) return(rep("Low", length(vec)))
-    
-    # Calculate quantiles based only on non-zero volumes
-    vals <- ref[ref > 0 & !is.na(ref)]
-    if(length(vals) < 3) return(rep("Low", length(vec)))
-    
-    breaks <- quantile(vals, probs = c(0, 0.33, 0.66, 1), na.rm = TRUE)
-    
-    # Cut into 3 categories
-    classes <- as.character(cut(vec, 
-                                breaks = c(-Inf, breaks[2], breaks[3], Inf), 
-                                labels = c("Low", "Medium", "High"), 
-                                include.lowest = TRUE))
-    
-    # Catch any NAs and default them to Low
-    classes[is.na(classes)] <- "Low"
-    return(classes)
-  }
-  
   # --- Process Links ---
   # `functional` is already present (carried from OSM); just compute length and
   # the exposure classes.
   links_final <- links %>%
     mutate(
       length_ft = as.numeric(st_length(.)) * 3.28084,
-      bicycle_exposure_class = get_exposure_class(pred_bike_vol),
-      pedestrian_exposure_class = get_exposure_class(pred_ped_vol)
+      bicycle_exposure_class    = classify_exposure(pred_bike_vol, cut_points, "Roadway", "Bike"),
+      pedestrian_exposure_class = classify_exposure(pred_ped_vol,  cut_points, "Roadway", "Walk")
     ) %>%
     select(
       edge_uid, pred_bike_vol, length_ft, bicycle_exposure_class,
@@ -385,15 +406,17 @@ finalize_web_network <- function(links, nodes) {
   
   # --- Process Nodes ---
   # `functional` is already present (highest class of touching links, set in
-  # prep_network_topology); just compute the exposure classes.
+  # prep_network_topology); compute the exposure classes and the intersection
+  # legs class used by Appendix A ("3" or "4+"; NA for degree 1-2 nodes, which
+  # are dead ends / shape points, not intersections).
   nodes_final <- nodes %>%
     mutate(
-      bicycle_exposure_class    = get_exposure_class(pred_bike_vol, pred_bike_vol[degree >= 3]),
-      pedestrian_exposure_class = get_exposure_class(pred_ped_vol,  pred_ped_vol[degree >= 3])
-
+      bicycle_exposure_class    = classify_exposure(pred_bike_vol, cut_points, "Intersection", "Bike"),
+      pedestrian_exposure_class = classify_exposure(pred_ped_vol,  cut_points, "Intersection", "Walk"),
+      legs = case_when(degree >= 4 ~ "4+", degree == 3 ~ "3", TRUE ~ NA_character_)
     ) %>%
     select(
-      node_id, degree, pred_ped_vol, functional, infra_type, 
+      node_id, degree, legs, pred_ped_vol, functional, infra_type,
       pedestrian_exposure_class, pred_bike_vol, bicycle_exposure_class
     )
   

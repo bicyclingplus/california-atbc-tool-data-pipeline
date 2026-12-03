@@ -2,13 +2,16 @@
 #
 # Builds every table and map for report Section 4 ("Estimate Existing Active
 # Travel") from the targets store and stitches them into a single .docx, in
-# report order with report numbering, for copy/paste into the report. Text for
-# the section lives in README_Section4.md; its placeholders name the captions here.
+# report order with report numbering, for copy/paste into the report after
+# manual verification.
 #
 # Run INTERACTIVELY in R 4.2.3 after config.R (working dir = Box project root,
 # function library sourced). Rscript segfaults reading the Box RDS files.
 #
 # Output: data_processed/report/section4_outputs.docx
+#         data_processed/report/section6_3_outputs.docx (safety-rate validation
+#         table; needs src/model_tuning/safety_alpha_error_estimation.R output)
+#         data_processed/report/appendix_a_outputs.docx (Appendix A safety tables)
 library(targets)
 library(dplyr)
 library(tidyr)
@@ -34,7 +37,7 @@ source_label <- function(source, mode) {
   lab
 }
 
-MODEL_LABELS <- c(A = "Existing network (Track A)", B = "New facility (Track B)")
+MODEL_LABELS <- c(A = "Existing network (A)", B = "New facility (B)")
 
 # One row per predictor in PREDICTORS_A (modeling.R). build_predictor_table()
 # stops if a predictor is added to the model without a row here.
@@ -75,8 +78,8 @@ PREDICTOR_INFO <- tribble(
   "trails_high",      "Accessibility",       "PeopleForBikes BNA",                      "Trails reachable, all streets",                                   "Numeric",
   "community_low",    "Accessibility",       "PeopleForBikes BNA",                      "Community centers reachable, low-stress network",                 "Numeric",
   "community_high",   "Accessibility",       "PeopleForBikes BNA",                      "Community centers reachable, all streets",                        "Numeric",
-  "transit_low",      "Accessibility",       "PeopleForBikes BNA",                      "Transit stations reachable, low-stress network",                  "Numeric",
-  "transit_high",     "Accessibility",       "PeopleForBikes BNA",                      "Transit stations reachable, all streets",                         "Numeric",
+  "transit_low",      "Accessibility",       "PeopleForBikes BNA",                      "Transit stops reachable, low-stress network",                     "Numeric",
+  "transit_high",     "Accessibility",       "PeopleForBikes BNA",                      "Transit stops reachable, all streets",                            "Numeric",
   "precip_annual",    "Climate",             "PRISM 4 km (2023)",                       "Annual precipitation (mm)",                                       "Numeric",
   "temp_min",         "Climate",             "PRISM 4 km (2023)",                       "Mean daily minimum temperature (deg C)",                          "Numeric",
   "temp_max",         "Climate",             "PRISM 4 km (2023)",                       "Mean daily maximum temperature (deg C)",                          "Numeric"
@@ -243,7 +246,7 @@ build_confusion_table <- function(v, track) {
                        paste("Predicted", unname(lv[colnames(cm)]))))
 }
 
-# Gain importance, one-hot columns folded back to their predictor.
+# Importance of predictors.
 build_importance_table <- function(model_A, model_B, top_n = 15) {
   gain <- function(m, track) {
     imp <- lightgbm::lgb.importance(lgb_booster(m))
@@ -268,7 +271,7 @@ build_importance_table <- function(model_A, model_B, top_n = 15) {
     mutate(ord = suppressWarnings(as.numeric(A))) %>%
     arrange(desc(ord)) %>%
     transmute(Predictor = coalesce(variable, code),
-              `Track A gain (%)` = A, `Track B gain (%)` = B)
+              `Model A gain (%)` = A, `Model B gain (%)` = B)
 }
 
 # ============================================================================
@@ -307,8 +310,9 @@ plot_count_sites <- function(train, mode, ca = NULL) {
 }
 
 plot_obs_pred <- function(val_A, val_B, unit) {
-  d <- bind_rows(val_A$oof %>% mutate(Model = MODEL_LABELS[["A"]]),
-                 val_B$oof %>% mutate(Model = MODEL_LABELS[["B"]]))
+  panel <- sub("\\(Track ", "(", MODEL_LABELS)
+  d <- bind_rows(val_A$oof %>% mutate(Model = panel[["A"]]),
+                 val_B$oof %>% mutate(Model = panel[["B"]]))
   q <- tercile_breaks(val_A$oof$obs)[2:3]
   brks <- c(0, 10, 100, 1000, 10000)
   ggplot(d, aes(obs, pred)) +
@@ -396,24 +400,24 @@ build_section4_docx <- function(bike_train, ped_train, val, models = NULL,
   doc <- h(doc, "4.2 Explanatory variables")
   doc <- add_table(doc, "Table 3: Explanatory variables used in the active travel models",
                    build_predictor_table(), merge_col = c("Category", "Data source"),
-                   note = paste("Models: A = existing-network model (Track A), B = new-facility",
-                                "model (Track B). Bicycle and pedestrian models use the same",
+                   note = paste("Models: A = existing-network model, B = new-facility",
+                                "model. Bicycle and pedestrian models use the same",
                                 "variables. Low-stress and all-streets access are within the",
                                 "BNA bike-shed of the census block."))
 
   doc <- h(doc, "4.3 Data processing and modeling procedure")
-  doc <- add_table(doc, "Table 3a: Volume class (tercile) definitions",
+  doc <- add_table(doc, "Table 4: Volume class (tercile) definitions",
                    build_tercile_table(bike_train, ped_train),
                    note = "Daily volume ranges. Terciles are computed from all training counts of each mode.")
-  doc <- add_table(doc, "Table 3b: Selected model hyperparameters", build_hyperparam_table())
+  doc <- add_table(doc, "Table 5: Selected model hyperparameters", build_hyperparam_table())
 
   doc <- h(doc, "4.4 Bicycle model validation")
-  doc <- add_table(doc, "Table 4: Bicycle model performance (spatial 10-fold cross-validation)",
+  doc <- add_table(doc, "Table 6: Bicycle model performance (10-fold cross-validation clustered by count location)",
                    build_performance_table(val$val_bike_A, val$val_bike_B))
-  doc <- add_table(doc, "Table 5: Error margins of predicted AADBT",
+  doc <- add_table(doc, "Table 7: Error margins of predicted AADBT",
                    build_error_margin_table(val$val_bike_A, val$val_bike_B),
                    note = "Absolute error of out-of-fold predictions; e.g., 50% of locations are predicted within the 50% margin.")
-  doc <- add_table(doc, "Table 5a: Bicycle volume class confusion matrices",
+  doc <- add_table(doc, "Table 8: Bicycle volume class confusion matrices",
                    bind_rows(build_confusion_table(val$val_bike_A, "A"),
                              build_confusion_table(val$val_bike_B, "B")),
                    merge_col = "Model",
@@ -422,12 +426,12 @@ build_section4_docx <- function(bike_train, ped_train, val, models = NULL,
                     plot_obs_pred(val$val_bike_A, val$val_bike_B, "AADBT"), height = 3.8)
 
   doc <- h(doc, "4.5 Pedestrian model validation")
-  doc <- add_table(doc, "Table 6: Pedestrian model performance (spatial 10-fold cross-validation)",
+  doc <- add_table(doc, "Table 9: Pedestrian model performance (10-fold cross-validation clustered by count location)",
                    build_performance_table(val$val_ped_A, val$val_ped_B))
-  doc <- add_table(doc, "Table 7: Error margins of predicted AADPT",
+  doc <- add_table(doc, "Table 10: Error margins of predicted AADPT",
                    build_error_margin_table(val$val_ped_A, val$val_ped_B),
                    note = "Absolute error of out-of-fold predictions.")
-  doc <- add_table(doc, "Table 7a: Pedestrian volume class confusion matrices",
+  doc <- add_table(doc, "Table 11: Pedestrian volume class confusion matrices",
                    bind_rows(build_confusion_table(val$val_ped_A, "A"),
                              build_confusion_table(val$val_ped_B, "B")),
                    merge_col = "Model",
@@ -450,6 +454,207 @@ build_section4_docx <- function(bike_train, ped_train, val, models = NULL,
 }
 
 # ============================================================================
+# SECTION 6.3: accuracy of the Appendix A baseline safety rates
+# ============================================================================
+# Input: data_processed/report/safety_alpha_error_projects.rds, written by
+# src/model_tuning/safety_alpha_error_estimation.R (one row per 0.5 mi
+# pseudo-project, leave-one-district-out predictions, 2019-2023).
+SAFETY_OUTCOMES <- c(crashes = "Crashes", injuries = "Injuries", deaths = "Deaths")
+
+#' Prediction error of the baseline rates, by predicted risk group.
+#' Within each mode, projects with link travel are sorted by predicted crash rate
+#' per 100,000 person-miles and cut into `n_groups` groups that each hold an equal
+#' share of person-miles (equal project counts would leave most groups with almost
+#' no crashes). The same groups are used for crashes, injuries and deaths.
+#' Error = (predicted - observed) / observed, pooled over the group's projects;
+#' positive = over-prediction.
+build_safety_rate_table <- function(proj, n_groups = 5) {
+  fmt_rate <- function(x) formatC(signif(x, 2), format = "fg", digits = 2, flag = "#") %>% sub("\\.$", "", .)
+  fmt_err  <- function(x) sub("-", "−", sprintf("%+.0f%%", 100 * x))
+  pct <- 100 / n_groups
+
+  d <- proj %>%
+    filter(pmt > 0) %>%
+    mutate(rate = 1e5 * pred_crashes / pmt) %>%
+    group_by(mode) %>%
+    arrange(rate, .by_group = TRUE) %>%
+    mutate(group = pmin(n_groups, floor(n_groups * (cumsum(pmt) - pmt / 2) / sum(pmt)) + 1)) %>%
+    ungroup()
+  groups <- d %>%
+    group_by(mode, group) %>%
+    summarise(lo = min(rate), hi = max(rate), .groups = "drop") %>%
+    group_by(mode) %>%
+    mutate(range = case_when(group == 1 ~ paste("<", fmt_rate(hi)),
+                             group == n_groups ~ paste(">", fmt_rate(lag(hi))),
+                             TRUE ~ paste0(fmt_rate(lag(hi)), "–", fmt_rate(hi))),
+           label = case_when(group == 1 ~ paste0("Lowest ", pct, "%"),
+                             group == n_groups ~ paste0("Highest ", pct, "%"),
+                             TRUE ~ paste0(pct * (group - 1), "–", pct * group, "%"))) %>%
+    ungroup()
+
+  err <- bind_rows(d, mutate(d, group = 0L)) %>%       # group 0 = all projects
+    group_by(mode, group) %>%
+    summarise(across(all_of(paste0("pred_", names(SAFETY_OUTCOMES))), sum),
+              across(all_of(paste0("obs_", names(SAFETY_OUTCOMES))), sum), .groups = "drop")
+  for (o in names(SAFETY_OUTCOMES)) err[[o]] <- fmt_err(err[[paste0("pred_", o)]] / err[[paste0("obs_", o)]] - 1)
+
+  err %>%
+    left_join(groups, by = c("mode", "group")) %>%
+    mutate(label = coalesce(label, "All projects"), range = coalesce(range, "")) %>%
+    arrange(mode, group == 0, group) %>%
+    transmute(Mode = recode(mode, Bike = "Bicycle", Walk = "Pedestrian"),
+              `Risk group (share of person-miles)` = label,
+              `Predicted crashes per 100,000 person-miles` = range,
+              !!!setNames(rlang::syms(names(SAFETY_OUTCOMES)), paste(SAFETY_OUTCOMES, "error")))
+}
+
+#' Build the Section 6.3 outputs document (validation table of the safety rates).
+build_section6_3_docx <- function(proj, out_path = "data_processed/report/section6_3_outputs.docx") {
+  info <- attr(proj, "info")
+  doc <- read_docx()
+  doc <- body_add_par(doc, "Section 6.3 tables", style = "heading 1")
+  doc <- body_add_par(doc, paste("Generated", format(Sys.Date()), "by src/report_outputs.R from",
+                                 "safety_alpha_error_estimation.R output."))
+  doc <- add_table(
+    doc, "Table 20: Prediction error of baseline crash, injury and death estimates, by predicted risk group",
+    build_safety_rate_table(proj), merge_col = "Mode",
+    note = paste0(
+      "Error = (predicted − observed) / observed, summed over the projects in each group; ",
+      "positive values are over-predictions, negative values under-predictions. ",
+      "Projects are ", info$cell_mi, "-mile grid cells containing all links and intersections in the cell. ",
+      "Predictions are out of sample: each Caltrans district is predicted by models fit without it, and compared ",
+      "with ", min(info$years), "–", max(info$years), " crashes. ",
+      "Risk groups: within each mode, projects are ranked by predicted crash rate per 100,000 person-miles and ",
+      "split into five groups that each contain 20% of person-miles traveled; the same groups are used for ",
+      "crashes, injuries and deaths. Person-miles = link length × predicted daily volume × 365 × ",
+      length(info$years), " years. Counts include crashes at intersections within the project."))
+  dir.create(dirname(out_path), showWarnings = FALSE, recursive = TRUE)
+  print(doc, target = out_path)
+  message("Wrote ", out_path)
+  invisible(out_path)
+}
+
+# ============================================================================
+# APPENDIX A: baseline safety risk (alpha) tables
+# ============================================================================
+# Inputs: the CSVs written by generate_localized_appendix_a() (target
+# appendix_a_csvs) and the volume-class cut points (target cut_points).
+ALPHA_TERM_LABELS <- c(
+  "exposure_classMedium"            = "Medium volume",
+  "exposure_classHigh"              = "High volume",
+  "functionalMinor Road"            = "Minor road",
+  "functionalMajor Road"            = "Major road",
+  "urbanRural"                      = "Rural",
+  "functionalMinor Road:urbanRural" = "Minor road in rural area (extra multiplier)",
+  "functionalMajor Road:urbanRural" = "Major road in rural area (extra multiplier)",
+  "legs4+"                          = "4 or more legs"
+)
+APPENDIX_MODES    <- c(Bike = "Bicycle", Walk = "Pedestrian")
+APPENDIX_OUTCOMES <- c(crashes = "Crashes", injuries = "Injuries", deaths = "Deaths")
+
+# Volume class definitions: daily volume ranges by location and mode.
+build_volume_class_table <- function(cut_points) {
+  f <- function(x) format(round(x), big.mark = ",")
+  cut_points %>%
+    transmute(Location = location,
+              Mode = APPENDIX_MODES[mode],
+              Low = paste("<", f(low_medium)),
+              Medium = paste0(f(low_medium), "–", f(medium_high)),
+              High = paste(">", f(medium_high)))
+}
+
+# Model multipliers (exp of each coefficient), one column per mode x outcome.
+build_alpha_factor_table <- function(factors, location) {
+  base <- if (location == "Roadway")
+    "Baseline rate: low volume, local road, urban (per mile per year)"
+  else "Baseline rate: low volume, local road, urban, 3 legs (per intersection per year)"
+  factors %>%
+    filter(Location == location) %>%
+    mutate(col = paste(APPENDIX_MODES[Mode], tolower(APPENDIX_OUTCOMES[Outcome])),
+           Term = if_else(Term == "(Intercept)", base, unname(ALPHA_TERM_LABELS[Term])),
+           value = if_else(startsWith(Term, "Baseline"),
+                           formatC(Factor, format = "e", digits = 2),
+                           formatC(Factor, format = "f", digits = 2))) %>%
+    select(Term, col, value) %>%
+    pivot_wider(names_from = col, values_from = value, values_fill = "–") %>%
+    mutate(Term = factor(Term, levels = c(base, unname(ALPHA_TERM_LABELS)))) %>%
+    arrange(Term) %>%
+    mutate(Term = as.character(Term)) %>%
+    rename(`Model term` = Term)
+}
+
+# Alpha lookup (one row per bin) for roadways or intersections.
+build_alpha_lookup_table <- function(lookup) {
+  a <- grep(" (Crash|Injury|Death)$", names(lookup), value = TRUE)   # the three alpha columns
+  prev <- grep("^Prevalence", names(lookup), value = TRUE)
+  keys <- intersect(c("Mode", "Functional Class", "Urban/Rural", "Legs", "Exposure Class"), names(lookup))
+  lookup %>%
+    mutate(Mode = factor(Mode, levels = names(APPENDIX_MODES), labels = APPENDIX_MODES),
+           `Functional Class` = factor(`Functional Class`, levels = c("Local Road", "Minor Road", "Major Road")),
+           `Urban/Rural` = factor(`Urban/Rural`, levels = c("Urban", "Rural")),
+           `Exposure Class` = factor(`Exposure Class`, levels = c("Low", "Medium", "High")),
+           across(any_of("Legs"), as.character),
+           across(all_of(prev), ~ format(round(.x), big.mark = ",")),
+           across(all_of(a), ~ sprintf("%.2f", .x))) %>%
+    arrange(across(all_of(keys))) %>%
+    mutate(across(where(is.factor), as.character)) %>%
+    select(all_of(keys), all_of(prev), all_of(a)) %>%
+    rename(`Volume class` = `Exposure Class`, `Road type` = `Functional Class`) %>%
+    # rename by the column ending (avoids matching the Greek letter in the header)
+    rename_with(~ paste("Alpha,", tolower(sub(".* ", "", .x))), all_of(a))
+}
+
+#' Build the Appendix A outputs document.
+#' @param appendix_files paths to the links, nodes and factors CSVs (target appendix_a_csvs)
+#' @param cut_points     volume-class cut points (target cut_points)
+build_appendix_a_docx <- function(appendix_files = c("data_processed/appendix_a_links.csv",
+                                                     "data_processed/appendix_a_nodes.csv",
+                                                     "data_processed/appendix_a_factors.csv"),
+                                  cut_points,
+                                  out_path = "data_processed/report/appendix_a_outputs.docx") {
+  rd <- function(p) readr::read_csv(p, show_col_types = FALSE)
+  links <- rd(appendix_files[1]); nodes <- rd(appendix_files[2]); factors <- rd(appendix_files[3])
+  model_note <- paste(
+    "Each site's expected outcomes per year = exp(alpha) × L × V^0.4, where L is the link length in",
+    "miles (L = 1 for an intersection) and V is the predicted daily bicycle or pedestrian volume.",
+    "Alphas come from Poisson regressions of 2019–2023 SWITRS bicycle and pedestrian crashes,",
+    "injuries and deaths on the bins below, with log(5 years × sum of L × V^0.4) as the offset.")
+
+  doc <- read_docx()
+  doc <- body_add_par(doc, "Appendix A tables", style = "heading 1")
+  doc <- body_add_par(doc, paste("Generated", format(Sys.Date()), "by src/report_outputs.R from the",
+                                 "appendix_a_*.csv pipeline outputs."))
+  doc <- add_table(doc, "Table A1: Volume class definitions (predicted daily volume)",
+                   build_volume_class_table(cut_points), merge_col = "Location",
+                   note = paste("Cut points are the 33rd and 66th percentiles of non-zero predicted",
+                                "daily volume on the statewide network (links for roadways;",
+                                "intersections with 3 or more legs for intersections)."))
+  for (loc in c("Roadway", "Intersection")) {
+    n <- if (loc == "Roadway") "A2" else "A3"
+    doc <- add_table(doc, sprintf("Table %s: %s safety model multipliers", n, loc),
+                     build_alpha_factor_table(factors, loc),
+                     note = paste(
+                       "The baseline row is the expected number of outcomes per year at a volume of 1",
+                       "(exp of the intercept). Other rows multiply that rate for sites that differ",
+                       "from the baseline; for example, a value of 1.19 means 19% more outcomes for the",
+                       "same volume. Multipliers for the same site are multiplied together.",
+                       if (loc == "Intersection") paste("Intersection deaths have no road type ×",
+                                                        "rural term (too few rural intersection deaths).")))
+  }
+  doc <- add_table(doc, "Table A4: Roadway alpha values", build_alpha_lookup_table(links),
+                   merge_col = c("Mode", "Road type", "Urban/Rural"),
+                   note = paste(model_note, "Prevalence is statewide network miles in the bin."))
+  doc <- add_table(doc, "Table A5: Intersection alpha values", build_alpha_lookup_table(nodes),
+                   merge_col = c("Mode", "Road type", "Urban/Rural", "Legs"),
+                   note = paste(model_note, "Intersections are nodes where 3 or more links meet;",
+                                "prevalence is the statewide number of intersections in the bin."))
+  dir.create(dirname(out_path), showWarnings = FALSE, recursive = TRUE)
+  print(doc, target = out_path)
+  message("Wrote ", out_path)
+  invisible(out_path)
+}
+
+# ============================================================================
 # RUN (interactive session after config.R)
 # ============================================================================
 if (interactive()) {
@@ -461,4 +666,8 @@ if (interactive()) {
     models = list(model_bike_A = tar_read(model_bike_A), model_bike_B = tar_read(model_bike_B),
                   model_ped_A  = tar_read(model_ped_A),  model_ped_B  = tar_read(model_ped_B))
   )
+  # Section 6.3: run src/model_tuning/safety_alpha_error_estimation.R first
+  safety_rds <- "data_processed/report/safety_alpha_error_projects.rds"
+  if (file.exists(safety_rds)) build_section6_3_docx(readRDS(safety_rds))
+  build_appendix_a_docx(tar_read(appendix_a_csvs), cut_points = tar_read(cut_points))
 }

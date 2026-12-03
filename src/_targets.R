@@ -83,6 +83,11 @@ list(
     format = "file"
   ),
   
+  # 2020 Census Urban Areas (TIGER/Line), auto-downloaded + cached; used to flag
+  # links/nodes Urban vs Rural for the Appendix A safety lookup.
+  tar_target(urban_areas_file, get_urban_areas(), format = "file"),
+  tar_target(urban_areas, load_urban_areas(urban_areas_file)),
+
   # TIMS processed switrs data
   tar_target(switrs_file, "data_raw/switrs_2019_2023/CRASH_PED_BIKE_2019-2023_20240912.csv", format = "file"),
   tar_target(processed_crash, process_switrs_data(switrs_file)),
@@ -314,8 +319,9 @@ list(
   # Prepare Web Context Blocks
   # Location-derived predictors (context + ambient Strava) for the web tool's
   # spatial join, and the precomputed Track B new-off-street-path volumes
-  # (pred_bike_vol_newpath / pred_ped_vol_newpath). The web tool reads those
-  # columns from its spatial join.
+  # (pred_bike_vol_newpath / pred_ped_vol_newpath), and the Appendix A safety
+  # alphas a new path in each block would get (alpha_<bike|ped>_<link|int3|int4>_*).
+  # The web tool reads those columns from its spatial join.
   tar_target(
     web_blocks_export_file,
     prepare_and_export_web_blocks(
@@ -323,7 +329,10 @@ list(
       strava_grid = strava_grid,
       bike_model = model_bike_B,
       ped_model  = model_ped_B,
-      output_path = "data_processed/context_blocks.geojson"
+      output_path = "data_processed/context_blocks.geojson",
+      urban_sf = urban_areas,
+      appendix_files = appendix_a_csvs,
+      cut_points = cut_points
     ),
     format = "file"
   ),
@@ -338,26 +347,46 @@ list(
     )
   ),
 
+  # Exposure-class (Low/Medium/High) volume cut points: used to classify the
+  # network (finalize_web_network) and new-path volumes on the context blocks.
+  tar_target(
+    cut_points,
+    exposure_class_breaks(web_ready_network$links, web_ready_network$nodes)
+  ),
+
   # Finalize Web Network Attributes
   # Calculates exposure classes, maps functional classifications, calculates lengths, and renames fields
   tar_target(
     final_web_network,
     finalize_web_network(
       links = web_ready_network$links,
-      nodes = web_ready_network$nodes
+      nodes = web_ready_network$nodes,
+      cut_points = cut_points
     )
   ),
   
-  # Generates Localized Safety Appendix A (CSVs)
-  # Uses the finalized assets so that `exposure_class` and `functional` are present for the aggregation
+  # Flag links and nodes Urban / Rural (inside a 2020 Census Urban Area).
+  # Feeds the Appendix A lookup and the web-tool GeoJSON exports.
+  tar_target(
+    final_web_network_urban,
+    list(
+      links = flag_urban(final_web_network$links, urban_areas),
+      nodes = flag_urban(final_web_network$nodes, urban_areas)
+    )
+  ),
+
+  # Generates Localized Safety Appendix A (CSVs): links + nodes lookup tables
+  # (alpha per bin from a Poisson model) and the model multipliers (factors)
+  # for reference only.
   tar_target(
     appendix_a_csvs,
     generate_localized_appendix_a(
-      links = final_web_network$links, 
-      nodes = final_web_network$nodes, 
+      links = final_web_network_urban$links,
+      nodes = final_web_network_urban$nodes,
       processed_crash_proj = processed_crash_proj,
-      output_path_links = "data_processed/appendix_a_links.csv",
-      output_path_nodes = "data_processed/appendix_a_nodes.csv"
+      output_path_links   = "data_processed/appendix_a_links.csv",
+      output_path_nodes   = "data_processed/appendix_a_nodes.csv",
+      output_path_factors = "data_processed/appendix_a_factors.csv"
     ),
     format = "file"
   ),
@@ -368,7 +397,7 @@ list(
     {
       path <- "data_processed/links.geojson"
       st_write(
-        st_transform(final_web_network$links, 4326),  # web data in lon/lat
+        st_transform(final_web_network_urban$links, 4326),  # web data in lon/lat
         path,
         driver = "GeoJSON",
         delete_dsn = TRUE,
@@ -385,7 +414,9 @@ list(
     {
       path <- "data_processed/nodes.geojson"
       st_write(
-        st_transform(final_web_network$nodes, 4326),  # web data in lon/lat
+        # Remove `degree` from the nodes for export since 
+        # `legs` ("3" / "4+" / empty = not an intersection) is already there.
+        st_transform(dplyr::select(final_web_network_urban$nodes, -degree), 4326),
         path,
         driver = "GeoJSON",
         delete_dsn = TRUE,
@@ -393,6 +424,20 @@ list(
       )
       path
     },
+    format = "file"
+  ),
+
+  # CA-wide age x sex distribution of nonfatal injured pedestrians / bicyclists
+  # (SWITRS 2019-2023 victims). Shares are the weights w_sam for YLD per injury
+  # in the Section 7.4 safety benefit; age groups match GBD 2023 so the CSV
+  # joins directly to GBD YLD / incidence.
+  tar_target(switrs_victim_file,
+             "data_raw/switrs_2019_2023/VICTIM_PED_BIKE_2019-2023_20240912.csv",
+             format = "file"),
+  tar_target(
+    injury_age_sex_csv,
+    summarize_injury_age_sex(switrs_victim_file,
+                             output_path = "data_processed/injury_age_sex_ca.csv"),
     format = "file"
   )
 )

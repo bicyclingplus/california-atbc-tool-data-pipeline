@@ -1,9 +1,9 @@
 # =============================================================================
 # Verify data_processed/ pipeline outputs before handoff to the web developer.
 # -----------------------------------------------------------------------------
-# Standalone output-QA harness, separate from tests/testthat/ (which uses
+# Standalone output-QA, separate from tests/testthat/ (which uses
 # synthetic inputs and never touches Box). This one reads the real multi-GB
-# outputs, so it is NOT part of the testthat::test_dir() run.
+# outputs.
 #
 # Read-only. It never loads the geojsons whole: it asks GDAL for the feature
 # count and a small sample of rows (OGR SQL COUNT / LIMIT), reads only the
@@ -19,13 +19,13 @@
 
 dp <- "data_processed"
 
-# Each check records its result here; we print a tally at the end.
+# Each check records its result here and print a tally at the end.
 results <- new.env()
 results$pass <- 0
 results$warn <- 0
 results$fail <- 0
 
-# Print a check result and bump the matching counter.
+# Print a check result and increase each counter.
 report_pass <- function(msg) {
   cat("  [PASS]", msg, "\n")
   results$pass <- results$pass + 1
@@ -66,12 +66,15 @@ num_summary <- function(x) {
 
 # Assert that no attribute column in a sample has any NULL/NA value. Every field
 # in the finished network is filled in by the pipeline (volumes get
-# replace_na(0), exposure classes default to "Low", functional falls through to
+# replace_na(0), exposure classes default to "Low", functional defaults to
 # "Local Road"), so any NA in the output points to a real defect -- e.g. an
-# infra_type that was never assigned to the nodes. Geometry is excluded; we only
-# check attributes.
-check_no_na_attributes <- function(sample, label) {
+# infra_type that was never assigned to the nodes.
+# Columns that are blank by design are passed in `allow_na` and checked separately 
+# (nodes: `legs` is empty for degree 1-2 nodes, which are not intersections). 
+# Geometry is excluded
+check_no_na_attributes <- function(sample, label, allow_na = character(0)) {
   attributes_only <- sf::st_drop_geometry(sample)
+  attributes_only <- attributes_only[, setdiff(names(attributes_only), allow_na), drop = FALSE]
   na_counts <- vapply(attributes_only, function(col) sum(is.na(col)), integer(1))
   columns_with_na <- na_counts[na_counts > 0]
   if (length(columns_with_na) == 0) {
@@ -101,11 +104,12 @@ tryCatch({
 
   sample <- ogr_head(path, layer)
 
-  # All fields that finalize_web_network() selects for links must be present.
+  # All fields that finalize_web_network() selects for links must be present,
+  # plus `urban` (added by flag_urban() for the Appendix A lookup).
   expected <- c(
     "edge_uid", "pred_bike_vol", "length_ft", "bicycle_exposure_class",
     "functional", "infra_type", "pred_ped_vol", "pedestrian_exposure_class",
-    "source", "target"
+    "source", "target", "urban"
   )
   missing <- setdiff(expected, names(sample))
   if (length(missing) == 0) {
@@ -172,6 +176,15 @@ tryCatch({
   infra <- table(sample$infra_type)
   cat("  infra_type (sample):",
       paste(names(infra), infra, sep = "=", collapse = "  "), "\n")
+
+  # urban must be Urban / Rural only.
+  urban <- table(sample$urban, useNA = "ifany")
+  cat("  urban (sample):", paste(names(urban), urban, sep = "=", collapse = "  "), "\n")
+  if (all(names(urban) %in% c("Urban", "Rural"))) {
+    report_pass("link urban values valid (Urban / Rural)")
+  } else {
+    report_fail(paste("unexpected link urban values:", paste(setdiff(names(urban), c("Urban", "Rural")), collapse = ", ")))
+  }
 }, error = function(e) report_fail(paste("links.geojson errored:", conditionMessage(e))))
 
 
@@ -189,10 +202,11 @@ tryCatch({
 
   sample <- ogr_head(path, layer)
 
-  # All fields that finalize_web_network() selects for nodes must be present.
+  # All fields the nodes export carries: finalize_web_network() fields (minus
+  # `degree`, which is internal) plus `urban` (added by flag_urban()).
   expected <- c(
-    "node_id", "pred_ped_vol", "functional", "infra_type",
-    "pedestrian_exposure_class", "pred_bike_vol", "bicycle_exposure_class"
+    "node_id", "legs", "pred_ped_vol", "functional", "infra_type",
+    "pedestrian_exposure_class", "pred_bike_vol", "bicycle_exposure_class", "urban"
   )
   missing <- setdiff(expected, names(sample))
   if (length(missing) == 0) {
@@ -212,7 +226,24 @@ tryCatch({
 
   # No attribute should be NA. Nodes inherit infra_type (most-protective) and
   # functional (highest class) from their touching links in prep_network_topology.
-  check_no_na_attributes(sample, "nodes")
+  # Exception: `legs` is NA for degree 1-2 nodes (dead ends / shape points are
+  # not intersections), so it is checked separately below.
+  check_no_na_attributes(sample, "nodes", allow_na = "legs")
+
+  # legs: "3", "4+", or empty (NA) for degree 1-2 nodes (not intersections).
+  legs_vals <- unique(as.character(sample$legs))
+  if (all(legs_vals %in% c("3", "4+", NA)) && any(c("3", "4+") %in% legs_vals)) {
+    report_pass("legs values valid (3 / 4+ / empty)")
+  } else {
+    report_fail(paste("unexpected legs values:", paste(setdiff(legs_vals, c("3", "4+", NA)), collapse = ", ")))
+  }
+
+  # urban must be Urban / Rural only.
+  if (all(sample$urban %in% c("Urban", "Rural"))) {
+    report_pass("node urban values valid (Urban / Rural)")
+  } else {
+    report_fail("unexpected node urban values")
+  }
 
   # functional must be the road hierarchy and should include Major Road.
   functional <- table(sample$functional)
@@ -255,20 +286,15 @@ tryCatch({
     report_fail(paste("CRS not 4326:", st_crs(sample)$epsg))
   }
 
-  # Every location-derived predictor the block supplies to the Track B model
-  # must exist as a column here. The four facility predictors (infra_type,
-  # functional, is_paved, speed_limit) are held at fixed new-path constants
-  # inside prepare_and_export_web_blocks() -- not columns on the block -- so
-  # they are excluded. PREDICTORS_B (src/functions/modeling.R) is the source of
-  # truth for the model's inputs.
-  ui_supplied <- c("infra_type", "functional", "is_paved", "speed_limit")
-  block_needed <- setdiff(PREDICTORS_B, ui_supplied)
-  missing <- setdiff(block_needed, names(sample))
-  if (length(missing) == 0) {
-    report_pass("all block-supplied model predictors present")
+  # The block carries only what the web tool reads: the two new-path volumes
+  # and the 18 new-path safety alphas.
+  extra <- setdiff(names(sf::st_drop_geometry(sample)),
+                   c("pred_bike_vol_newpath", "pred_ped_vol_newpath",
+                     grep("^alpha_", names(sample), value = TRUE)))
+  if (length(extra) == 0) {
+    report_pass("context_blocks carries only new-path volumes and alphas")
   } else {
-    report_fail(paste("context_blocks MISSING predictors needed by web tool:",
-                      paste(missing, collapse = ", ")))
+    report_warn(paste("context_blocks has extra columns:", paste(extra, collapse = ", ")))
   }
 
   # Precomputed Track B new-off-street-path volumes: the web tool reads these
@@ -291,38 +317,21 @@ tryCatch({
     }
   }
 
-  ambient <- c("amb_strava_250m", "amb_strava_500m",
-               "amb_strava_1000m", "amb_strava_2000m")
-  for (col in ambient) {
-    if (col %in% names(sample)) {
-      cat("  ", col, "(sample):", num_summary(sample[[col]]), "\n")
-    }
+  # Safety alphas a new path in the block would get (add_block_alphas):
+  # alpha_<bike|ped>_<link|int3|int4>_<crash|injury|death>, all finite.
+  alpha_cols <- as.vector(outer(
+    outer(c("alpha_bike", "alpha_ped"), c("link", "int3", "int4"), paste, sep = "_"),
+    c("crash", "injury", "death"), paste, sep = "_"))
+  missing_alpha <- setdiff(alpha_cols, names(sample))
+  if (length(missing_alpha) > 0) {
+    report_fail(paste("context_blocks MISSING new-path alpha columns:", paste(missing_alpha, collapse = ", ")))
+  } else if (all(is.finite(as.matrix(sf::st_drop_geometry(sample)[alpha_cols])))) {
+    report_pass("18 new-path alpha columns present and finite")
+    cat("   alpha_bike_link_crash (sample):", num_summary(sample$alpha_bike_link_crash), "\n")
+  } else {
+    report_fail("new-path alpha columns have non-finite values")
   }
 
-  # Ambient features are log1p-scaled, so values should be modest, not raw
-  # counts in the thousands.
-  if (all(ambient %in% names(sample))) {
-    max_ambient <- max(sapply(ambient, function(col) {
-      max(as.numeric(sample[[col]]), na.rm = TRUE)
-    }))
-    if (max_ambient < 25) {
-      report_pass(sprintf("ambient looks log1p-scaled (max=%.1f)", max_ambient))
-    } else {
-      report_warn(sprintf("ambient max=%.1f too large for log1p", max_ambient))
-    }
-  }
-
-  # PRISM weather columns should be populated (this run depended on a PRISM
-  # rerun, so confirm they are not mostly NA / zero).
-  for (col in c("precip_annual", "temp_min", "temp_max")) {
-    if (col %in% names(sample)) {
-      cat("  ", col, "(sample):", num_summary(sample[[col]]), "\n")
-      mostly_empty <- mean(is.na(sample[[col]]) | as.numeric(sample[[col]]) == 0) > 0.5
-      if (mostly_empty) {
-        report_warn(paste(col, "mostly NA/zero -> PRISM weather may not have populated"))
-      }
-    }
-  }
 }, error = function(e) report_fail(paste("context_blocks.geojson errored:", conditionMessage(e))))
 
 
@@ -355,16 +364,33 @@ tryCatch({
 # ===========================================================================
 section("Appendix A CSVs")
 
+appendix_ncol <- c(appendix_a_links.csv = 8, appendix_a_nodes.csv = 9)
+
 for (file in c("appendix_a_links.csv", "appendix_a_nodes.csv")) {
   tryCatch({
     appendix <- read.csv(file.path(dp, file), check.names = FALSE)
     cat("  ", file, ":", nrow(appendix), "rows x", ncol(appendix), "cols\n")
 
-    # The export writes exactly 12 columns.
-    if (ncol(appendix) == 12) {
-      report_pass(paste(file, "has 12 columns"))
+    # Links: 8 columns (Mode, Exposure Class, Functional Class, Urban/Rural,
+    # Prevalence, 3 alphas); nodes: 9 (adds Legs).
+    if (ncol(appendix) == appendix_ncol[[file]]) {
+      report_pass(sprintf("%s has %d columns", file, appendix_ncol[[file]]))
     } else {
-      report_fail(sprintf("%s has %d cols (expected 12)", file, ncol(appendix)))
+      report_fail(sprintf("%s has %d cols (expected %d)", file, ncol(appendix), appendix_ncol[[file]]))
+    }
+
+    # Urban/Rural key present with both levels; nodes also need Legs 3 / 4+.
+    if (all(c("Urban", "Rural") %in% appendix[["Urban/Rural"]])) {
+      report_pass(paste(file, "Urban/Rural key has both levels"))
+    } else {
+      report_fail(paste(file, "Urban/Rural key missing or one-sided"))
+    }
+    if (file == "appendix_a_nodes.csv") {
+      if (all(c("3", "4+") %in% appendix[["Legs"]]) && !anyNA(appendix[["Legs"]])) {
+        report_pass("nodes Legs key has 3 and 4+, no NA")
+      } else {
+        report_fail("nodes Legs key missing levels or has NA")
+      }
     }
 
     # Mode is only ever Bike or Walk.
@@ -389,19 +415,31 @@ for (file in c("appendix_a_links.csv", "appendix_a_nodes.csv")) {
       report_pass(paste(file, "all three functional classes present"))
     }
 
-    # The alpha columns use -15 as an infinity sentinel; every row at -15 would
-    # mean every rate came out zero or undefined.
-    alpha_crash <- appendix[["α Crash"]]
-    n_sentinel <- sum(alpha_crash == -15, na.rm = TRUE)
-    cat("  α Crash:", num_summary(alpha_crash),
-        "| at -15 sentinel:", n_sentinel, "/", nrow(appendix), "\n")
-    if (n_sentinel == nrow(appendix)) {
-      report_fail(paste(file, "all alphas at -15 infinity sentinel"))
+    # Alphas come from a Poisson model, so every bin's alpha must be finite
+    # (no empty-bin placeholders).
+    # Match the alpha columns by their ending
+    alpha_cols <- grep(" (Crash|Injury|Death)$", names(appendix), value = TRUE)
+    cat("  alpha (crash):", num_summary(appendix[[alpha_cols[1]]]), "\n")
+    if (length(alpha_cols) == 3 && all(is.finite(as.matrix(appendix[alpha_cols])))) {
+      report_pass(paste(file, "all alphas finite"))
     } else {
-      report_pass(sprintf("%s alphas finite (%d sentinel)", file, n_sentinel))
+      report_fail(paste(file, "missing or non-finite alpha values"))
     }
   }, error = function(e) report_fail(paste(file, "errored:", conditionMessage(e))))
 }
+
+# Model multipliers (documentation of the lookup): one row per table x outcome x term
+tryCatch({
+  factors <- read.csv(file.path(dp, "appendix_a_factors.csv"), check.names = FALSE)
+  cat("   appendix_a_factors.csv :", nrow(factors), "rows\n")
+  if (all(c("Location", "Mode", "Outcome", "Term", "Factor") %in% names(factors)) &&
+      all(is.finite(factors$Factor)) && all(factors$Factor > 0) &&
+      setequal(unique(factors$Outcome), c("crashes", "injuries", "deaths"))) {
+    report_pass("appendix_a_factors.csv valid (crashes/injuries/deaths, positive factors)")
+  } else {
+    report_fail("appendix_a_factors.csv missing columns, outcomes, or invalid factors")
+  }
+}, error = function(e) report_fail(paste("appendix_a_factors.csv errored:", conditionMessage(e))))
 
 
 

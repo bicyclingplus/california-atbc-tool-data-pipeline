@@ -233,3 +233,91 @@ predict_split_networks <- function(bike_model, ped_model, link_net, node_net) {
   node_net$pred_ped_vol  <- predict_lgb(ped_model, node_net)
   list(links = link_net, nodes = node_net)
 }
+
+# ============================================================================
+# Appendix A: baseline crash / injury / death risk lookup
+# ----------------------------------------------------------------------------
+# Appendix A holds one alpha per bin. Alphas come from a Poisson regression on
+# bin totals with offset log(years * sum(L * V^0.4)), so the safety-in-numbers
+# exponent stays fixed at 0.4 and every bin gets an alpha.
+# Crash, injury and death alphas are separate fits of the same form.
+#
+# Bins: exposure class (Low/Medium/High) x functional class x urban/rural, plus
+# legs (3 / 4+) at intersections. 
+# Model terms: volume + road type * urban (+ legs). Intersection deaths drop the
+# road type x urban interaction -- too few rural intersection deaths to split
+# by road type.
+#
+# Example, roadway crashes (one row per bin b; L = link miles, V = daily volume):
+#   crashes_b ~ Poisson(mu_b)
+#   log(mu_b) = log(5 * sum_{links in b} L * V^0.4)              <- offset
+#             + b0 + b_exposure[b] + b_functional[b] + b_urban[b]
+#             + b_functional:urban[b]
+#   alpha_b   = log(mu_b) - offset = b0 + b_exposure[b] + ... (the bin's terms)
+# so a link's expected crashes per year = exp(alpha_b) * L * V^0.4.
+# ============================================================================
+ALPHA_MODEL_TERMS <- list(
+  Roadway = list(
+    crashes  = ~ exposure_class + functional * urban,
+    injuries = ~ exposure_class + functional * urban,
+    deaths   = ~ exposure_class + functional * urban
+  ),
+  Intersection = list(
+    crashes  = ~ exposure_class + functional * urban + legs,
+    injuries = ~ exposure_class + functional * urban + legs,
+    deaths   = ~ exposure_class + functional + urban + legs  # functional*urban interaction dropped
+  )
+)
+
+# Baseline level of each model factor, so the factors read relative to it
+ALPHA_BASELINE <- c(exposure_class = "Low", functional = "Local Road", urban = "Urban", legs = "3")
+
+#' Fit the Poisson alpha model for one outcome on a table of bin totals.
+#'
+#' @param bins      data frame, one row per bin: the key columns, `exposure`
+#'                  (sum of L * V^0.4) and the outcome count column.
+#' @param outcome   name of the count column ("crashes", "injuries", "deaths").
+#' @param terms     one-sided formula of model terms (see ALPHA_MODEL_TERMS).
+#' @param year_span number of crash years (the offset is log(year_span * exposure)).
+#' @param newdata   key combinations to return alphas for -- normally the full
+#'                  grid, including combinations with no sites. Defaults to `bins`.
+#' @return list(alpha = alpha for each row of `newdata` (the model's linear
+#'                      predictor without the offset),
+#'              factors = tibble of term / exp(coefficient) point estimates).
+fit_alpha_model <- function(bins, outcome, terms, year_span, newdata = NULL) {
+  for (v in intersect(names(ALPHA_BASELINE), names(bins))) {
+    bins[[v]] <- stats::relevel(factor(bins[[v]]), ref = ALPHA_BASELINE[[v]])
+  }
+
+  # Exposure enters as an offset inside the formula, so predict() can use it
+  bins$log_offset <- log(year_span * bins$exposure)
+  f <- stats::update(terms, stats::as.formula(paste(outcome, "~ . + offset(log_offset)")))
+
+  fit <- stats::glm(f, data = bins, family = stats::poisson())
+
+  co <- stats::coef(summary(fit))
+  if (!fit$converged) warning(sprintf("fit_alpha_model(%s): glm did not converge", outcome))
+  if (any(is.na(stats::coef(fit)))) {
+    warning(sprintf("fit_alpha_model(%s): aliased (non-estimable) terms", outcome))
+  }
+  # Statistical separation guard on the factors only: the intercept is a baseline rate per
+  # unit of exposure and is legitimately very negative (around -9 to -11).
+  cf <- co[rownames(co) != "(Intercept)", , drop = FALSE]
+  if (any(abs(cf[, "Estimate"]) > 8 | cf[, "Std. Error"] > 20)) {
+    warning(sprintf("fit_alpha_model(%s): possible separation (an extreme coefficient); check sparse bins",
+                    outcome))
+  }
+
+  # Alpha for each key combination = the model's prediction with the offset set
+  # to 0, i.e. baseline + the factors for that combination. Works for
+  # combinations with no sites too.
+  if (is.null(newdata)) newdata <- bins
+  newdata <- as.data.frame(newdata)
+  newdata$log_offset <- 0
+  alpha <- stats::predict(fit, newdata = newdata, type = "link")
+
+  list(
+    alpha   = unname(alpha),
+    factors = tibble::tibble(term = rownames(co), factor = unname(exp(co[, "Estimate"])))
+  )
+}
