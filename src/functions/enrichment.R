@@ -41,6 +41,66 @@ get_prism_climate <- function(year = 2023, cache_dir = "data_raw/prism",
   paths
 }
 
+#' Download (cached) the 2020 Census Urban Areas (TIGER/Line).
+#' Uses the "_corrected" file (Census June 2023 update).
+#' tigris 1.6.1's urban_areas(year = 2020) builds a non-existent URL, so the
+#' TIGER zip is fetched directly. Downloads only if no shapefile is cached.
+#' @param cache_dir Folder for the download (created if needed).
+#' @param url       TIGER/Line zip to download.
+#' @return Path to the .shp (for a format = "file" target).
+get_urban_areas <- function(cache_dir = "data_raw/census/urban_areas_2020",
+                            url = "https://www2.census.gov/geo/tiger/TIGER2020/UAC/tl_2020_us_uac20_corrected.zip") {
+  find_shp <- function() list.files(cache_dir, pattern = "^tl_2020_us_uac20.*\\.shp$", full.names = TRUE)
+
+  shp <- find_shp()
+  if (length(shp) == 0) {
+    dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
+    zip_path <- file.path(cache_dir, basename(url))
+    ok <- tryCatch(utils::download.file(url, zip_path, mode = "wb", quiet = TRUE) == 0,
+                   error = function(e) FALSE)
+    if (!ok || !file.exists(zip_path)) stop("get_urban_areas: download failed: ", url)
+    utils::unzip(zip_path, exdir = cache_dir)
+    unlink(zip_path)
+    shp <- find_shp()
+  }
+  if (length(shp) == 0) stop("get_urban_areas: no tl_2020_us_uac20*.shp in ", cache_dir)
+  # Prefer the corrected file if more than one is present
+  shp[order(!grepl("corrected", shp))][1]
+}
+
+#' Read the 2020 Urban Areas and keep California ones.
+#'
+#' Keeps areas whose name ends in a state list containing CA Returns polygons in EPSG:3310.
+load_urban_areas <- function(path) {
+  ua <- st_read(path, quiet = TRUE)
+  name_col <- grep("^NAME", names(ua), value = TRUE)[1]
+  states <- sub(".*, ", "", ua[[name_col]])
+  ua <- ua[grepl("\\bCA\\b", states), ]
+  ua %>%
+    st_transform(3310) %>%
+    st_make_valid() %>%
+    select(all_of(name_col))
+}
+
+#' Flag each feature as "Urban" (inside a 2020 Census Urban Area) or "Rural".
+#'
+#' Links are tested at their centroid (like the census joins in enrich_census)
+#' @param sf_obj   sf links or nodes (any CRS).
+#' @param urban_sf polygons from load_urban_areas().
+#' @return sf_obj with a character `urban` column.
+flag_urban <- function(sf_obj, urban_sf) {
+  sf_use_s2(FALSE)
+  on.exit(sf_use_s2(TRUE))
+
+  # Project first (urban_sf is EPSG:3310) so centroids are computed in meters
+  pts <- st_transform(st_geometry(sf_obj), st_crs(urban_sf))
+  if (!all(st_geometry_type(pts) == "POINT")) pts <- st_centroid(pts)
+
+  in_urban <- lengths(st_intersects(pts, urban_sf)) > 0
+  sf_obj$urban <- ifelse(in_urban, "Urban", "Rural")
+  sf_obj
+}
+
 #' Sample the PRISM ppt/tmin/tmax rasters at point geometries.
 #'
 #' Leaves PRISM in its native CRS (NAD83 geographic, EPSG:4269) and reprojects
