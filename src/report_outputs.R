@@ -2,8 +2,8 @@
 #
 # Builds every table and map for report Section 4 ("Estimate Existing Active
 # Travel") from the targets store and stitches them into a single .docx, in
-# report order with report numbering, for copy/paste into the report. Text for
-# the section lives in README_Section4.md; its placeholders name the captions here.
+# report order with report numbering, for copy/paste into the report after
+# manual verification.
 #
 # Run INTERACTIVELY in R 4.2.3 after config.R (working dir = Box project root,
 # function library sourced). Rscript segfaults reading the Box RDS files.
@@ -246,7 +246,7 @@ build_confusion_table <- function(v, track) {
                        paste("Predicted", unname(lv[colnames(cm)]))))
 }
 
-# Gain importance, one-hot columns folded back to their predictor.
+# Importance of predictors.
 build_importance_table <- function(model_A, model_B, top_n = 15) {
   gain <- function(m, track) {
     imp <- lightgbm::lgb.importance(lgb_booster(m))
