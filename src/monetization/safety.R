@@ -6,8 +6,8 @@
 #   VO_mo = VSL                                    if o = death
 #         = V_DALY * sum_a sum_s w_sam * d_sam      if o = injury
 #
-#   w_sam = share of SWITRS 2019-2023 non-fatal injury victims (Male_/Female_w_sam)
-#   d_sam = GBD 2023 YLD per incident road injury (Male_/Female_YLDs_per_case)
+#   w_sam = share of SWITRS 2019-2023 non-fatal injury victims (measure "w_sam")
+#   d_sam = GBD 2023 YLD per incident road injury (YLDs / Incidence)
 #
 # YLD is used, not DALYs, because deaths are already valued at VSL.
 
@@ -19,10 +19,13 @@ V_DALY    <- VSL / (LE_county - VSL_reference_age)
 
 # Step 2: Value per avoided injury = V_DALY * sum_a sum_s w_sam * d_sam
 injury_value <- read_csv(gbd_safety_file, show_col_types = FALSE) %>%
-  mutate(mode = if_else(cause == "Cyclist road injuries", "Biking", "Walking")) %>%
+  mutate(measure = word(measure, 1),         # "YLDs (Years Lived with Disability)" -> "YLDs"
+         mode    = if_else(cause == "Cyclist road injuries", "Biking", "Walking")) %>%
+  select(mode, age, sex, measure, val) %>%
+  pivot_wider(names_from = measure, values_from = val) %>%
+  mutate(d_sam = YLDs / Incidence) %>%
   group_by(mode) %>%
-  summarise(YLD_per_injury = sum(Male_w_sam * Male_YLDs_per_case + Female_w_sam * Female_YLDs_per_case),
-            .groups = "drop") %>%
+  summarise(YLD_per_injury = sum(w_sam * d_sam), .groups = "drop") %>%
   mutate(VO_injury = V_DALY * YLD_per_injury)
 
 value_per_outcome <- bind_rows(

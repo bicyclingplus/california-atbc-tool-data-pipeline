@@ -22,7 +22,7 @@ SCC_years  <- 2020:2075    # years in the SCC lookup table
 # data_raw/ithim). 2020-2030 are from EPA OAQPS; 2035-2050 are ITHIM's linear
 # extrapolation.
 ithim_pm25_anchors <- tribble(
-  ~year, ~deaths_per_short_ton,
+  ~year, ~pm25_mortality_per_ton,
   2020,  0.044000,
   2025,  0.048000,
   2030,  0.051000,
@@ -55,7 +55,7 @@ age_labels <- c("<5 years",
 raw_acs_file        <- "data_raw/census/acs_2023_B01001/ACSDT5Y2023.B01001-Data.csv"
 raw_tract_file      <- "data_raw/census/acs_2023_B01001/shp_CA.csv"
 raw_life_exp_file   <- "data_raw/county_health_rankings/2025 County Health Rankings California Data - v3.xlsx"
-raw_gbd_pa_file     <- "data_raw/ihme_gbd_2023/IHME-GBD_2023_RAW.csv"
+raw_gbd_disease_file <- "data_raw/ihme_gbd_2023/IHME-GBD_2023_RAW.csv"
 raw_gbd_injury_file <- "data_raw/ihme_gbd_2023/IHME-GBD_2023_DATA-bike-ped-withYLD.csv"
 raw_rr_file         <- "data_raw/ithim/ITHIM_RR_TABLE.csv"
 raw_switrs_file     <- "data_raw/switrs_2019_2023/VICTIM_PED_BIKE_2019-2023_20240912.csv"
@@ -67,8 +67,8 @@ out_dir <- "data_processed/monetization"
 
 # Lookup tables: written by prep_lookups.R, read by the modules and the web tool
 acs_file        <- file.path(out_dir, "clean_acs_lifeExpectancy_data.csv")
-gbd_pa_file     <- file.path(out_dir, "gbd_by_age_sex_processed.csv")
-gbd_safety_file <- file.path(out_dir, "gbd_safety_by_age_sex.csv")
+gbd_disease_file <- file.path(out_dir, "IHME-GBD_2023_RAW.csv")
+gbd_safety_file <- file.path(out_dir, "gbd_switrs_safety_by_age_sex.csv")
 rr_file         <- file.path(out_dir, "ITHIM_RR_TABLE.csv")
 pm25_file       <- file.path(out_dir, "pm25_deaths_per_tonne_2020_2050.csv")
 scc_file        <- file.path(out_dir, "scc_2025usd_per_tonne.csv")

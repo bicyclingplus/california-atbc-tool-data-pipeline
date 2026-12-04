@@ -9,7 +9,7 @@ check_inputs(E_PM25_annual = E_PM25_annual, project_start_year = project_start_y
 
 # Step 1: c_y by year (2020-2050)
 pm25_full_table <- read_csv(pm25_file, show_col_types = FALSE) %>%
-  select(year, c_y = deaths_per_tonne)
+  select(year, c_y = pm25_mortality_per_tonne)
 
 # Step 2: PM2.5 benefit for each analysis horizon
 aqb_results <- tibble(Y = Y_list, AQB_PM25 = NA_real_)

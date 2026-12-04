@@ -63,34 +63,57 @@ check("tract IDs are 10 digits, no leading zero, no duplicates",
       all(str_detect(acs_table$GEO_ID, "^6[0-9]{9}$")) & !any(duplicated(acs_table$GEO_ID)))
 
 # ---------------------------------------------------------------------------
+cat("\n== Lookup table: PM2.5 deaths per ton ==\n")
+pm25_table_file <- read_csv(pm25_file, show_col_types = FALSE)
+check("columns are year, pm25_mortality_per_ton, pm25_mortality_per_tonne",
+      identical(names(pm25_table_file), c("year", "pm25_mortality_per_ton", "pm25_mortality_per_tonne")))
+check("per metric tonne = per short ton / 0.9071847",
+      all(near_rel(pm25_table_file$pm25_mortality_per_tonne, pm25_table_file$pm25_mortality_per_ton / 0.9071847)))
+
+# ---------------------------------------------------------------------------
+cat("\n== Lookup table: disease burden by age and sex ==\n")
+gbd_id <- c("cause", "age", "sex", "measure")
+disease_table   <- read_csv(gbd_disease_file, show_col_types = FALSE)
+disease_compare <- inner_join(disease_table, read_csv(raw_gbd_disease_file, show_col_types = FALSE),
+                              by = gbd_id, suffix = c("", "_raw"))
+check("918 rows, one per cause x age x sex x measure",
+      nrow(disease_table) == 918 & !any(duplicated(disease_table[gbd_id])))
+check("every value matches the IHME file",
+      nrow(disease_compare) == 918 & all(near_rel(disease_compare$val, disease_compare$val_raw, 1e-12)))
+
+# ---------------------------------------------------------------------------
 cat("\n== Lookup table: safety by age and sex ==\n")
 safety_table <- read_csv(gbd_safety_file, show_col_types = FALSE)
 
-check("36 rows (2 modes x 18 age groups), no missing values",
-      nrow(safety_table) == 36 & !any(is.na(safety_table)))
-check("YLD and w_sam columns present",
-      all(c("Male_YLDs", "Female_YLDs", "Male_YLDs_per_case", "Female_YLDs_per_case",
-            "Male_w_sam", "Female_w_sam") %in% names(safety_table)))
-check("YLDs per case = YLD rate / incidence rate",
-      all(near_rel(safety_table$Male_YLDs_per_case,   safety_table$Male_YLDs   / safety_table$Male_Incidence)) &
-      all(near_rel(safety_table$Female_YLDs_per_case, safety_table$Female_YLDs / safety_table$Female_Incidence)))
-check("YLDs are not larger than DALYs",
-      all(safety_table$Male_YLDs <= safety_table$Male_DALYs) & all(safety_table$Female_YLDs <= safety_table$Female_DALYs))
+check("288 rows: 72 (2 modes x 18 ages x 2 sexes) for each of DALYs, YLDs, Incidence and w_sam",
+      nrow(safety_table) == 288 & !any(duplicated(safety_table[gbd_id])) &
+      setequal(word(safety_table$measure, 1), c("DALYs", "YLDs", "Incidence", "w_sam")) &
+      all(table(safety_table$measure) == 72))
+check("no missing values and no 'All ages' rows",
+      !any(is.na(safety_table$val)) & setequal(safety_table$age, age_labels))
 
-w_sums <- safety_table %>% group_by(cause) %>% summarise(w = sum(Male_w_sam + Female_w_sam))
+safety_compare <- inner_join(safety_table, read_csv(raw_gbd_injury_file, show_col_types = FALSE),
+                             by = gbd_id, suffix = c("", "_raw"))
+check("every DALY, YLD and incidence value matches the IHME file",
+      nrow(safety_compare) == 216 & all(near_rel(safety_compare$val, safety_compare$val_raw, 1e-12)))
+
+# One row per mode x age x sex
+safety_cells <- safety_table %>%
+  mutate(measure = word(measure, 1)) %>%
+  select(cause, age, sex, measure, val) %>%
+  pivot_wider(names_from = measure, values_from = val)
+check("YLDs are not larger than DALYs", all(safety_cells$YLDs <= safety_cells$DALYs))
+
+w_sums <- safety_cells %>% group_by(cause) %>% summarise(w = sum(w_sam))
 check("w_sam sums to 1 for each mode, over both sexes and all ages", all(near_rel(w_sums$w, 1)))
 
 # The data pipeline has its own copy of the w_sam rules (src/functions/export.R)
 if (exists("summarize_injury_age_sex")) {
   tmp <- tempfile(fileext = ".csv")
   summarize_injury_age_sex(raw_switrs_file, tmp)
-  w_pipeline <- read_csv(tmp, show_col_types = FALSE) %>%
-    select(cause, age, sex, share) %>%
-    pivot_wider(names_from = sex, values_from = share)
-  w_compare <- left_join(safety_table, w_pipeline, by = c("cause", "age"))
+  w_compare <- left_join(safety_cells, read_csv(tmp, show_col_types = FALSE), by = c("cause", "age", "sex"))
   check("w_sam matches summarize_injury_age_sex() in export.R",
-        all(near_rel(w_compare$Male_w_sam, w_compare$Male, 1e-12)) &
-        all(near_rel(w_compare$Female_w_sam, w_compare$Female, 1e-12)))
+        all(near_rel(w_compare$w_sam, w_compare$share, 1e-12)))
 } else {
   cat("SKIP: w_sam against summarize_injury_age_sex() (run src/config.R first)\n")
 }
@@ -253,9 +276,8 @@ cat("\n== Safety (7.5) ==\n")
 run_module("safety.R")
 
 safety_value <- function(k, Y) safety_results$SB_k[safety_results$k == k & safety_results$Y == Y]
-bike <- safety_table %>% filter(cause == "Cyclist road injuries")
-bike_yld <- sum(bike$Male_w_sam   * bike$Male_YLDs   / bike$Male_Incidence) +
-            sum(bike$Female_w_sam * bike$Female_YLDs / bike$Female_Incidence)
+bike <- safety_cells %>% filter(cause == "Cyclist road injuries")
+bike_yld <- sum(bike$w_sam * bike$YLDs / bike$Incidence)
 
 check("V_DALY matches Section 7.3.7", near_rel(V_DALY, VSL / (le_shasta - 40)))
 check("low: zero outcomes -> 0", all(safety_results$SB_k[safety_results$k == "low"] == 0))
