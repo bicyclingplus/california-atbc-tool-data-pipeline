@@ -10,7 +10,8 @@
 #
 # Output (data_processed/monetization/):
 #   lookup tables  see prep_lookups.R
-#   monetized_benefits.csv          benefits by horizon (Y) and effect size (k)
+#   monetized_benefits.csv          benefits, cost in 2025 USD and B/C ratio by horizon (Y)
+#                                   and effect size (k)
 #   monetization_intermediates.csv  intermediate values by report section
 # ============================================================================
 library(tidyverse)
@@ -19,6 +20,7 @@ library(readxl)
 monetization_dir <- paste0(project_src,"/monetization")
 
 source(file.path(monetization_dir, "parameters.R"))
+source(file.path(monetization_dir, "helpers.R"))
 source(file.path(monetization_dir, "project_inputs.R"))
 
 # ---------------------------------------------------------------------------
@@ -69,13 +71,13 @@ benefits <- total_results %>% mutate(project = project_name, .before = 1)
 write_csv(benefits, benefits_file)
 
 # Intermediates in one long table: section, item, mode, k, value, units
-start_lookup_year <- min(max(project_start_year, 2020), 2050)
+opening_lookup_year <- min(max(project_opening_year, 2020), 2050)
 
 intermediates <- bind_rows(
-  tibble(section = "7.1", item = "SCC in project start year", units = "2025 USD/tonne",
-         value = scc_lookup$SCC_2025USD_per_tonne[scc_lookup$year == project_start_year]),
-  tibble(section = "7.2", item = "PM2.5 c_y in project start year", units = "deaths/tonne",
-         value = pm25_lookup$pm25_mortality_per_tonne[pm25_lookup$year == start_lookup_year]),
+  tibble(section = "7.1", item = "SCC in opening year", units = "2025 USD/tonne",
+         value = scc_lookup$SCC_2025USD_per_tonne[scc_lookup$year == project_opening_year]),
+  tibble(section = "7.2", item = "PM2.5 c_y in opening year", units = "deaths/tonne",
+         value = pm25_lookup$pm25_mortality_per_tonne[pm25_lookup$year == opening_lookup_year]),
   tibble(section = "7.3.7", item = "County life expectancy", units = "years",   value = LE_county),
   tibble(section = "7.3.7", item = "V_DALY",                 units = "USD/DALY", value = V_DALY),
 
@@ -104,13 +106,21 @@ intermediates <- bind_rows(
 
   annual_safety %>%
     transmute(section = "7.5", item = paste("Annual safety benefit:", outcome), mode, k,
-              value = annual_benefit_USD, units = "USD/year, undiscounted")) %>%
+              value = annual_benefit_USD, units = "USD/year, undiscounted"),
+
+  tibble(section = "7.6",
+         item  = c("Project cost as entered", "Cost estimate year S", "Price index PI_S",
+                   "Price index PI_2025", "Cost factor PI_2025 / PI_S", "Project cost C_2025"),
+         units = c(paste(cost_estimate_year, "USD"), "year", "index (2017 = 100)",
+                   "index (2017 = 100)", "ratio", "2025 USD"),
+         value = c(project_cost, cost_estimate_year, PI_S, PI_2025, cost_factor, C_2025))) %>%
   mutate(project = project_name) %>%
   select(project, section, item, mode, k, value, units) %>%
   arrange(section)
 
 write_csv(intermediates, intermediates_file, na = "")
 
-cat("\nProject:", project_name, "(", project_county, "County, start", project_start_year, ")\n")
+cat("\nProject:", project_name, "(", project_county, "County, opening year", project_opening_year,
+    "; cost", format(project_cost, big.mark = ",", scientific = FALSE), "in", cost_estimate_year, "USD )\n")
 print(benefits %>% select(-project), width = Inf)
 cat("\nWrote lookup tables and results to", out_dir, "\n")

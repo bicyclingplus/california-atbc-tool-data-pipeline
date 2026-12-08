@@ -46,7 +46,7 @@ gbd_by_age_sex <- read_csv(gbd_disease_file, show_col_types = FALSE) %>%
          Female_DALYs_per_case = if_else(Female_Incidence > 0, Female_DALYs / Female_Incidence, 0))
 
 # Step 6 (7.3.4): Population fractions f_sam = N_sam / sum_s sum_a N_sam in the buffer tracts
-# (population_fractions() is in parameters.R; safety.R uses it too)
+# (population_fractions() is in helpers.R; safety.R uses it too)
 biking_pop_factors  <- population_fractions(biking_tracts)
 walking_pop_factors <- population_fractions(walking_tracts)
 
@@ -79,7 +79,7 @@ DALY_total <- DALY_b + DALY_w
 LE_county <- county_life_expectancy(project_county)
 V_DALY    <- VSL / (LE_county - VSL_reference_age)
 
-# Step 12 (7.3.7): HB_total = sum over y = 1..Y of DALY_total * V_DALY / (1 + r)^y
+# Step 12 (7.3.7): HB_total = sum over y = 1..Y of DALY_total * V_DALY / (1 + r)^(y - 1)
 DALY_benefits_1yr <- DALY_total * V_DALY   # undiscounted annual benefit
 
 hb_results <- tibble(Y = Y_list, HB_total = NA_real_)

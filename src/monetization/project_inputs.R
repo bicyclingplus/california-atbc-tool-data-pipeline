@@ -9,7 +9,11 @@
 
 project_name       <- "Shasta test case"
 project_county     <- "Shasta"          # county name as in the ACS lookup table, without "County"
-project_start_year <- 2026
+project_opening_year <- 2026          # expected opening year O: year y = 1 is calendar year O
+
+# Project cost (7.6), in dollars of the cost estimate year S. TEST VALUES for the test case.
+project_cost       <- 1000000
+cost_estimate_year <- 2026
 
 # Census tracts that intersect each mode's buffer (Sections 7.3.4 and 7.5).
 # 10 digits, no leading zero.

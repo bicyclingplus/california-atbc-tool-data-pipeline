@@ -1,22 +1,33 @@
 # Build the monetization lookup tables: raw data -> data_processed/monetization/
 #
 # The modules read these same tables, so the check uses exactly what is handed to
-# the web tool. Needs parameters.R.
+# the web tool. Needs parameters.R and helpers.R.
 
 dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 
 # ---------------------------------------------------------------------------
-# 1. Social cost of carbon by year of emission (7.1): 2020 USD -> 2025 USD with the GDP
+# GDP implicit price deflator by year (7.1, 7.6): copy of the FRED download
+# ---------------------------------------------------------------------------
+if (!file.copy(raw_deflator_file, deflator_file, overwrite = TRUE)) 
+stop("Could not copy ", raw_deflator_file)
+
+deflator_check <- read_deflator()
+if (any(is.na(deflator_check)) || any(diff(deflator_check$year) != 1)) {
+  stop("The GDP deflator file has missing values or missing years: ", raw_deflator_file)
+}
+
+# ---------------------------------------------------------------------------
+# Social cost of carbon by year of emission (7.1): 2020 USD -> 2025 USD with the GDP
 #    deflator, then real growth from 2020
 # ---------------------------------------------------------------------------
 scc_lookup <- tibble(year = SCC_years) %>%
-  mutate(SCC_2025USD_per_tonne = SCC_source_value * (deflator_2025 / deflator_2020) *
+  mutate(SCC_2025USD_per_tonne = SCC_source_value * (price_index(dollar_year) / price_index(SCC_emission_year)) *
            (1 + SCC_growth)^(year - SCC_emission_year))
 
 write_csv(scc_lookup, scc_file)
 
 # ---------------------------------------------------------------------------
-# 2. PM2.5 deaths per tonne by year, c_y (7.2): interpolate the ITHIM values, then
+# PM2.5 deaths per tonne by year, c_y (7.2): interpolate the ITHIM values, then
 #    convert from per short ton to per metric tonne
 # ---------------------------------------------------------------------------
 pm25_lookup <- tibble(year = 2020:2050) %>%
@@ -28,12 +39,12 @@ pm25_lookup <- tibble(year = 2020:2050) %>%
 write_csv(pm25_lookup, pm25_file)
 
 # ---------------------------------------------------------------------------
-# 3. Relative risk per mMET-hour/week (7.3.3), ITHIM USA: same as the raw table
+# Relative risk per mMET-hour/week (7.3.3), ITHIM USA: same as the raw table
 # ---------------------------------------------------------------------------
 write_csv(read_csv(raw_rr_file, show_col_types = FALSE), rr_file)
 
 # ---------------------------------------------------------------------------
-# 4. Tract population by age and sex (7.3.4) with county life expectancy (7.3.7)
+# Tract population by age and sex (7.3.4) with county life expectancy (7.3.7)
 # ---------------------------------------------------------------------------
 # ACS table B01001 male lines -> GBD age groups (labels in Column-Metadata.csv).
 # The female line for the same ages is the male line + 24.
@@ -95,7 +106,7 @@ if (any(is.na(acs_lookup))) stop("Some tracts have no ACS population or county l
 write_csv(acs_lookup, acs_file)
 
 # ---------------------------------------------------------------------------
-# 5. GBD disease burden by age and sex (7.3.4, 7.3.6): CA 2023 rates per 100,000
+# GBD disease burden by age and sex (7.3.4, 7.3.6): CA 2023 rates per 100,000
 # ---------------------------------------------------------------------------
 # Copy of the IHME download: one number (val) per measure, sex, age and cause.
 # physical_activity.R calculates DALYs per case from these rows.
@@ -103,7 +114,7 @@ write_csv(acs_lookup, acs_file)
 if (!file.copy(raw_gbd_disease_file, gbd_disease_file, overwrite = TRUE)) stop("Could not copy ", raw_gbd_disease_file)
 
 # ---------------------------------------------------------------------------
-# 6. Road injury burden by age and sex (7.5): CA 2023 rates per 100,000
+# Road injury burden by age and sex (7.5): CA 2023 rates per 100,000
 # ---------------------------------------------------------------------------
 # Copy of the IHME download: DALYs, YLDs and Incidence for pedestrian and cyclist road
 # injuries, by sex and age, plus "All ages" rows. safety.R calculates YLDs per case,
