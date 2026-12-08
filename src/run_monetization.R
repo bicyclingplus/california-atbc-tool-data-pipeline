@@ -75,7 +75,7 @@ intermediates <- bind_rows(
   tibble(section = "7.1", item = "SCC in project start year", units = "2025 USD/tonne",
          value = scc_lookup$SCC_2025USD_per_tonne[scc_lookup$year == project_start_year]),
   tibble(section = "7.2", item = "PM2.5 c_y in project start year", units = "deaths/tonne",
-         value = pm25_lookup$deaths_per_tonne[pm25_lookup$year == start_lookup_year]),
+         value = pm25_lookup$pm25_mortality_per_tonne[pm25_lookup$year == start_lookup_year]),
   tibble(section = "7.3.7", item = "County life expectancy", units = "years",   value = LE_county),
   tibble(section = "7.3.7", item = "V_DALY",                 units = "USD/DALY", value = V_DALY),
 

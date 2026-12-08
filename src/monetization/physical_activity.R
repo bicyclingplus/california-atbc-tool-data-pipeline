@@ -8,14 +8,6 @@ check_inputs(daily_bmt = daily_bmt, daily_wmt = daily_wmt,
              biking_tracts = biking_tracts, walking_tracts = walking_tracts,
              project_county = project_county)
 
-acs_raw <- read_csv(acs_file, show_col_types = FALSE,
-                    col_types = cols(GEO_ID = col_character()))
-
-missing_tracts <- setdiff(c(biking_tracts, walking_tracts), acs_raw$GEO_ID)
-if (length(missing_tracts) > 0) {
-  stop("Tracts not in the ACS table (use 10 digits, no leading zero): ", paste(missing_tracts, collapse = ", "))
-}
-
 # Step 1 (7.3.1): Project population  P_m = Daily MT_m / d_m
 project_bicycling_population <- daily_bmt / avg_bicycling_distance
 project_walking_population   <- daily_wmt / avg_walking_distance
@@ -44,27 +36,17 @@ rr_table <- read_csv(rr_file, show_col_types = FALSE) %>%
     rrr_walk = 1 - rr_with_project_walk / rr_baseline)
 
 # Step 5: GBD incidence (per 100,000) and DALYs per case by age and sex (CA 2023)
-gbd_by_age_sex <- read_csv(gbd_pa_file, show_col_types = FALSE) %>%
-  filter(cause %in% rr_table$cause_name) %>%
-  select(age, cause,
-         Male_Incidence = Male_Incidence_val, Female_Incidence = Female_Incidence_val,
-         Male_DALYs_per_case, Female_DALYs_per_case)
+#   DALYs per case = DALY rate / incidence rate; 0 where incidence is 0 (no cases to avoid)
+gbd_by_age_sex <- read_csv(gbd_disease_file, show_col_types = FALSE) %>%
+  filter(cause %in% rr_table$cause_name, sex %in% c("Male", "Female")) %>%
+  mutate(measure = word(measure, 1)) %>%     # "DALYs (Disability-Adjusted Life Years)" -> "DALYs"
+  select(age, cause, sex, measure, val) %>%
+  pivot_wider(names_from = c(sex, measure), values_from = val) %>%
+  mutate(Male_DALYs_per_case   = if_else(Male_Incidence   > 0, Male_DALYs   / Male_Incidence,   0),
+         Female_DALYs_per_case = if_else(Female_Incidence > 0, Female_DALYs / Female_Incidence, 0))
 
 # Step 6 (7.3.4): Population fractions f_sam = N_sam / sum_s sum_a N_sam in the buffer tracts
-population_fractions <- function(tracts) {
-  acs_raw %>%
-    filter(GEO_ID %in% tracts) %>%
-    select(GEO_ID, matches("^(Male|Female) ")) %>%
-    pivot_longer(cols = -GEO_ID, names_to = "sex_age", values_to = "population") %>%
-    mutate(sex = word(sex_age, 1),
-           age = str_remove(sex_age, "^(Male|Female) ")) %>%
-    group_by(age, sex) %>%
-    summarise(pop = sum(population), .groups = "drop") %>%
-    mutate(pop_factor = pop / sum(pop)) %>%
-    select(age, sex, pop_factor) %>%
-    pivot_wider(names_from = sex, values_from = pop_factor, names_glue = "{sex}_pop_factor")
-}
-
+# (population_fractions() is in parameters.R; safety.R uses it too)
 biking_pop_factors  <- population_fractions(biking_tracts)
 walking_pop_factors <- population_fractions(walking_tracts)
 

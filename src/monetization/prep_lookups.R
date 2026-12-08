@@ -20,10 +20,10 @@ write_csv(scc_lookup, scc_file)
 #    convert from per short ton to per metric tonne
 # ---------------------------------------------------------------------------
 pm25_lookup <- tibble(year = 2020:2050) %>%
-  mutate(deaths_per_short_ton = approx(x = ithim_pm25_anchors$year,
-                                       y = ithim_pm25_anchors$deaths_per_short_ton,
-                                       xout = year)$y,
-         deaths_per_tonne = deaths_per_short_ton / short_ton_per_tonne)
+  mutate(pm25_mortality_per_ton = approx(x = ithim_pm25_anchors$year,
+                                         y = ithim_pm25_anchors$pm25_mortality_per_ton,
+                                         xout = year)$y,                        # per short ton
+         pm25_mortality_per_tonne = pm25_mortality_per_ton / short_ton_per_tonne)   # per metric tonne
 
 write_csv(pm25_lookup, pm25_file)
 
@@ -97,81 +97,15 @@ write_csv(acs_lookup, acs_file)
 # ---------------------------------------------------------------------------
 # 5. GBD disease burden by age and sex (7.3.4, 7.3.6): CA 2023 rates per 100,000
 # ---------------------------------------------------------------------------
-# DALYs per case = DALY rate / incidence rate; 0 where incidence is 0 (no cases to
-# avoid). Hypertensive heart disease has no CA incidence in GBD, so its incidence and
-# DALYs per case are missing; physical_activity.R excludes it.
-gbd_wide <- function(gbd, values) {
-  gbd %>%
-    mutate(measure = str_remove(measure, " \\(.*\\)$")) %>%     # "DALYs (Disability-...)" -> "DALYs"
-    pivot_wider(id_cols = c(location, age, cause, metric, year),
-                names_from = c(sex, measure), values_from = all_of(values),
-                names_glue = if (length(values) > 1) "{sex}_{measure}_{.value}" else "{sex}_{measure}")
-}
-
-gbd_pa_lookup <- read_csv(raw_gbd_pa_file, show_col_types = FALSE) %>%
-  gbd_wide(c("val", "upper", "lower")) %>%
-  mutate(Male_DALYs_per_case   = if_else(Male_Incidence_val   > 0, Male_DALYs_val   / Male_Incidence_val,   0),
-         Female_DALYs_per_case = if_else(Female_Incidence_val > 0, Female_DALYs_val / Female_Incidence_val, 0)) %>%
-  select(location, age, cause, metric, year,
-         paste0(c("Male", "Female", "Both"), "_DALYs_val"),   paste0(c("Male", "Female", "Both"), "_Incidence_val"),
-         paste0(c("Male", "Female", "Both"), "_DALYs_upper"), paste0(c("Male", "Female", "Both"), "_Incidence_upper"),
-         paste0(c("Male", "Female", "Both"), "_DALYs_lower"), paste0(c("Male", "Female", "Both"), "_Incidence_lower"),
-         Male_DALYs_per_case, Female_DALYs_per_case)
-
-write_csv(gbd_pa_lookup, gbd_pa_file)
+# Copy of the IHME download: one number (val) per measure, sex, age and cause.
+# physical_activity.R calculates DALYs per case from these rows.
+# Hypertensive heart disease has no incidence rows (no CA incidence in GBD).
+if (!file.copy(raw_gbd_disease_file, gbd_disease_file, overwrite = TRUE)) stop("Could not copy ", raw_gbd_disease_file)
 
 # ---------------------------------------------------------------------------
-# 6. Road injury burden and SWITRS injury shares by age and sex (7.5)
+# 6. Road injury burden by age and sex (7.5): CA 2023 rates per 100,000
 # ---------------------------------------------------------------------------
-# w_sam = n_sam / sum_s sum_a n_sam: share of non-fatal injury victims, SWITRS
-# 2019-2023. Sums to 1 over both sexes and all ages within a mode.
-# Same rules as summarize_injury_age_sex() in src/functions/export.R (keep the two
-# in step):
-#   VICTIM_ROLE 3 = pedestrian, 4 = bicyclist
-#   VICTIM_DEGREE_OF_INJURY 2-7 = non-fatal (2-4 legacy SWITRS codes, 5-7 CCRS codes);
-#   1 = killed is excluded because deaths are valued at VSL
-#   unknown sex or age dropped
-victim_counts <- read_csv(raw_switrs_file, show_col_types = FALSE,
-                          col_select = c(VICTIM_ROLE, VICTIM_SEX, VICTIM_AGE, VICTIM_DEGREE_OF_INJURY),
-                          col_types = cols(.default = col_character())) %>%
-  mutate(role   = suppressWarnings(as.integer(VICTIM_ROLE)),
-         degree = suppressWarnings(as.integer(VICTIM_DEGREE_OF_INJURY)),
-         age_n  = suppressWarnings(as.numeric(VICTIM_AGE))) %>%
-  filter(role %in% c(3, 4),
-         degree %in% 2:7,
-         VICTIM_SEX %in% c("M", "F"),
-         !is.na(age_n), age_n >= 0, age_n < 998) %>%
-  mutate(cause = if_else(role == 4, "Cyclist road injuries", "Pedestrian road injuries"),
-         sex   = if_else(VICTIM_SEX == "M", "Male", "Female"),
-         age   = as.character(cut(age_n, age_breaks, labels = age_labels, right = FALSE))) %>%
-  count(cause, sex, age, name = "n_sam")
-
-injury_weights <- expand_grid(cause = c("Pedestrian road injuries", "Cyclist road injuries"),
-                              sex   = c("Male", "Female"),
-                              age   = age_labels) %>%
-  left_join(victim_counts, by = c("cause", "sex", "age")) %>%
-  mutate(n_sam = replace_na(n_sam, 0)) %>%
-  group_by(cause) %>%
-  mutate(w_sam = n_sam / sum(n_sam)) %>%
-  ungroup() %>%
-  select(cause, age, sex, w_sam) %>%
-  pivot_wider(names_from = sex, values_from = w_sam, names_glue = "{sex}_w_sam")
-
-# GBD rates per 100,000 (CA 2023). YLDs_per_case = YLD rate / incidence rate = d_sam.
-gbd_safety_lookup <- read_csv(raw_gbd_injury_file, show_col_types = FALSE) %>%
-  filter(age != "All ages", sex %in% c("Male", "Female")) %>%
-  gbd_wide("val") %>%
-  mutate(Male_DALYs_per_case   = Male_DALYs   / Male_Incidence,
-         Female_DALYs_per_case = Female_DALYs / Female_Incidence,
-         Male_YLDs_per_case    = Male_YLDs    / Male_Incidence,
-         Female_YLDs_per_case  = Female_YLDs  / Female_Incidence) %>%
-  left_join(injury_weights, by = c("cause", "age")) %>%
-  select(location, age, cause, metric, year,
-         Male_DALYs, Female_DALYs, Male_Incidence, Female_Incidence,
-         Male_DALYs_per_case, Female_DALYs_per_case,
-         Male_YLDs, Female_YLDs, Male_YLDs_per_case, Female_YLDs_per_case,
-         Male_w_sam, Female_w_sam)
-
-if (any(is.na(gbd_safety_lookup))) stop("The safety table has missing values")
-
-write_csv(gbd_safety_lookup, gbd_safety_file)
+# Copy of the IHME download: DALYs, YLDs and Incidence for pedestrian and cyclist road
+# injuries, by sex and age, plus "All ages" rows. safety.R calculates YLDs per case,
+# d_sam, from these rows and weights them by the buffer population (f_sam).
+if (!file.copy(raw_gbd_injury_file, gbd_safety_file, overwrite = TRUE)) stop("Could not copy ", raw_gbd_injury_file)

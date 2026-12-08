@@ -38,7 +38,6 @@ Needs the `tidyverse` and `readxl` packages, plus `haven` for `brfss_baseline.R`
 | `ihme_gbd_2023/` | Global Burden of Disease 2023, California: disease burden, and cyclist and pedestrian road injuries with YLDs |
 | `ithim/` | ITHIM relative risks and PM2.5 deaths per ton, with the manual and source screenshots |
 | `brfss_2023/` | BRFSS 2023 survey data and codebook (only for `brfss_baseline.R`) |
-| `switrs_2019_2023/` | SWITRS pedestrian and bicyclist victims (also used by the pipeline) |
 
 ## Outputs (`data_processed/monetization/` on Box)
 
@@ -49,22 +48,26 @@ Each run overwrites these files.
 | File | Contents |
 |---|---|
 | `clean_acs_lifeExpectancy_data.csv` | Population by sex and age group for each tract, with county life expectancy |
-| `gbd_by_age_sex_processed.csv` | Disease DALY and incidence rates per 100,000, and DALYs per case, by sex and age |
-| `gbd_safety_by_age_sex.csv` | Road injury rates, and the age and sex shares of injury victims, by mode |
+| `IHME-GBD_2023_RAW.csv` | Disease DALY and incidence rates by sex and age. Copy of the IHME download. |
+| `IHME-GBD_2023_DATA-bike-ped-withYLD.csv` | Cyclist and pedestrian road injury rates by sex and age. Copy of the IHME download (includes "All ages" rows, which aren't used). |
 | `ITHIM_RR_TABLE.csv` | Relative risk per mMET-hour/week for each disease |
-| `pm25_deaths_per_tonne_2020_2050.csv` | Deaths per short ton and per metric tonne of on-road PM2.5, by year |
+| `pm25_deaths_per_tonne_2020_2050.csv` | Deaths per short ton (`pm25_mortality_per_ton`) and per metric tonne (`pm25_mortality_per_tonne`) of on-road PM2.5, by year. Use `pm25_mortality_per_tonne` with emissions in metric tonnes. |
 | `scc_2025usd_per_tonne.csv` | Social cost of carbon by year, 2025 USD per metric tonne |
 
-Columns in `gbd_safety_by_age_sex.csv` (each has a `Male_` and a `Female_` version):
+The two GBD files have one number per row. `cause`, `age`, `sex` and `measure` say what the number is, and `val` is the number:
 
-| Column | Meaning | Report symbol |
+| `measure` | `val` | In file |
 |---|---|---|
-| `DALYs`, `YLDs`, `Incidence` | Rates per 100,000 people | |
-| `DALYs_per_case` | DALY rate / incidence rate. Not used in the calculation. | |
-| `YLDs_per_case` | YLD rate / incidence rate | d_sam |
-| `w_sam` | Share of non-fatal injury victims. Sums to 1 over both sexes and all ages within a mode. | w_sam |
+| `DALYs (Disability-Adjusted Life Years)` | Rate per 100,000 people | both |
+| `Incidence` | Rate per 100,000 people | both |
+| `YLDs (Years Lived with Disability)` | Rate per 100,000 people | safety |
 
-The value of one avoided injury for a mode is V_DALY × the sum of w_sam × d_sam over both sexes and all ages.
+Values per case are calculated from these rows, for the same cause, age and sex:
+
+- DALYs per case (physical activity) = DALYs / Incidence, or 0 where incidence is 0
+- YLDs per case, d_sam (safety) = YLDs / Incidence
+
+The value of one avoided injury for a mode is V_DALY × the sum of f_sam × d_sam over both sexes and all ages. f_sam is the population share by sex and age in that mode's buffer tracts (`clean_acs_lifeExpectancy_data.csv`), the same fractions as physical activity (7.3.4): biking tracts for cyclist injuries, walking tracts for pedestrian injuries. So the value depends on the project, and the web tool has to calculate it for each project.
 
 ### Check results
 
@@ -81,6 +84,5 @@ The value of one avoided injury for a mode is V_DALY × the sum of w_sam × d_sa
 - The social cost of carbon is $185 per tonne for 2020 emissions (2020 USD), converted to 2025 USD with the GDP deflator. It grows 2% per year of emission from 2020, in real terms.
 - PM2.5 deaths per tonne hold the 2020 value before 2020 and the 2050 value after 2050.
 - Tract IDs have 10 digits and no leading zero (`6089010300`).
-- w_sam uses injury degree codes 2–7: codes 2–4 are the older SWITRS codes and 5–7 the newer CCRS codes. `summarize_injury_age_sex()` in `src/functions/export.R` has the same rules, so change both together. The test compares them.
-- Hypertensive heart disease is in the lookup tables but not in the calculation, because GBD has no California incidence for it.
+- Hypertensive heart disease is in the lookup tables but not in the calculation, because GBD has no California incidence for it (the disease table has only its DALY rows).
 - BRFSS statistics are unweighted (the survey weight isn't applied).

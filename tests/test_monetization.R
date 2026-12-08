@@ -63,37 +63,44 @@ check("tract IDs are 10 digits, no leading zero, no duplicates",
       all(str_detect(acs_table$GEO_ID, "^6[0-9]{9}$")) & !any(duplicated(acs_table$GEO_ID)))
 
 # ---------------------------------------------------------------------------
+cat("\n== Lookup table: PM2.5 deaths per ton ==\n")
+pm25_table_file <- read_csv(pm25_file, show_col_types = FALSE)
+check("columns are year, pm25_mortality_per_ton, pm25_mortality_per_tonne",
+      identical(names(pm25_table_file), c("year", "pm25_mortality_per_ton", "pm25_mortality_per_tonne")))
+check("per metric tonne = per short ton / 0.9071847",
+      all(near_rel(pm25_table_file$pm25_mortality_per_tonne, pm25_table_file$pm25_mortality_per_ton / 0.9071847)))
+
+# ---------------------------------------------------------------------------
+cat("\n== Lookup table: disease burden by age and sex ==\n")
+gbd_id <- c("cause", "age", "sex", "measure")
+disease_table   <- read_csv(gbd_disease_file, show_col_types = FALSE)
+disease_compare <- inner_join(disease_table, read_csv(raw_gbd_disease_file, show_col_types = FALSE),
+                              by = gbd_id, suffix = c("", "_raw"))
+check("918 rows, one per cause x age x sex x measure",
+      nrow(disease_table) == 918 & !any(duplicated(disease_table[gbd_id])))
+check("every value matches the IHME file",
+      nrow(disease_compare) == 918 & all(near_rel(disease_compare$val, disease_compare$val_raw, 1e-12)))
+
+# ---------------------------------------------------------------------------
 cat("\n== Lookup table: safety by age and sex ==\n")
 safety_table <- read_csv(gbd_safety_file, show_col_types = FALSE)
 
-check("36 rows (2 modes x 18 age groups), no missing values",
-      nrow(safety_table) == 36 & !any(is.na(safety_table)))
-check("YLD and w_sam columns present",
-      all(c("Male_YLDs", "Female_YLDs", "Male_YLDs_per_case", "Female_YLDs_per_case",
-            "Male_w_sam", "Female_w_sam") %in% names(safety_table)))
-check("YLDs per case = YLD rate / incidence rate",
-      all(near_rel(safety_table$Male_YLDs_per_case,   safety_table$Male_YLDs   / safety_table$Male_Incidence)) &
-      all(near_rel(safety_table$Female_YLDs_per_case, safety_table$Female_YLDs / safety_table$Female_Incidence)))
-check("YLDs are not larger than DALYs",
-      all(safety_table$Male_YLDs <= safety_table$Male_DALYs) & all(safety_table$Female_YLDs <= safety_table$Female_DALYs))
+safety_compare <- inner_join(safety_table, read_csv(raw_gbd_injury_file, show_col_types = FALSE),
+                             by = gbd_id, suffix = c("", "_raw"))
+check("one row per cause x age x sex x measure, and every value matches the IHME file",
+      !any(duplicated(safety_table[gbd_id])) & nrow(safety_compare) == nrow(safety_table) &
+      all(near_rel(safety_compare$val, safety_compare$val_raw, 1e-12)))
 
-w_sums <- safety_table %>% group_by(cause) %>% summarise(w = sum(Male_w_sam + Female_w_sam))
-check("w_sam sums to 1 for each mode, over both sexes and all ages", all(near_rel(w_sums$w, 1)))
-
-# The data pipeline has its own copy of the w_sam rules (src/functions/export.R)
-if (exists("summarize_injury_age_sex")) {
-  tmp <- tempfile(fileext = ".csv")
-  summarize_injury_age_sex(raw_switrs_file, tmp)
-  w_pipeline <- read_csv(tmp, show_col_types = FALSE) %>%
-    select(cause, age, sex, share) %>%
-    pivot_wider(names_from = sex, values_from = share)
-  w_compare <- left_join(safety_table, w_pipeline, by = c("cause", "age"))
-  check("w_sam matches summarize_injury_age_sex() in export.R",
-        all(near_rel(w_compare$Male_w_sam, w_compare$Male, 1e-12)) &
-        all(near_rel(w_compare$Female_w_sam, w_compare$Female, 1e-12)))
-} else {
-  cat("SKIP: w_sam against summarize_injury_age_sex() (run src/config.R first)\n")
-}
+# One row per mode x age x sex (without the "All ages" rows)
+safety_cells <- safety_table %>%
+  filter(age != "All ages") %>%
+  mutate(measure = word(measure, 1)) %>%
+  select(cause, age, sex, measure, val) %>%
+  pivot_wider(names_from = measure, values_from = val)
+check("72 cells (2 modes x 18 ages x 2 sexes) with DALYs, YLDs and Incidence, no missing values",
+      nrow(safety_cells) == 72 & setequal(safety_cells$age, age_labels) &
+      !any(is.na(safety_cells[c("DALYs", "YLDs", "Incidence")])))
+check("YLDs are not larger than DALYs", all(safety_cells$YLDs <= safety_cells$DALYs))
 
 # ---------------------------------------------------------------------------
 cat("\n== Results of the last run ==\n")
@@ -106,12 +113,12 @@ check("Total = GHG + air quality + physical activity + safety",
 if (all(benefits$project == "Shasta test case")) {
   expected_totals <- tribble(
     ~Y, ~k,        ~expected,
-    1,  "low",     90445.36,
-    1,  "average", 383438.69,
-    1,  "high",    767220.67,
-    20, "low",     1278435.60,
-    20, "average", 5419863.81,
-    20, "high",    10844599.83)
+    1,  "low",     90281.87,
+    1,  "average", 383135.12,
+    1,  "high",    766784.85,
+    20, "low",     1276124.90,
+    20, "average", 5415573.17,
+    20, "high",    10838439.96)
   totals <- left_join(expected_totals, benefits, by = c("Y", "k"))
   check("Shasta test case totals", all(abs(totals$Total_USD - totals$expected) < 0.01))
 } else {
@@ -253,15 +260,34 @@ cat("\n== Safety (7.5) ==\n")
 run_module("safety.R")
 
 safety_value <- function(k, Y) safety_results$SB_k[safety_results$k == k & safety_results$Y == Y]
-bike <- safety_table %>% filter(cause == "Cyclist road injuries")
-bike_yld <- sum(bike$Male_w_sam   * bike$Male_YLDs   / bike$Male_Incidence) +
-            sum(bike$Female_w_sam * bike$Female_YLDs / bike$Female_Incidence)
+
+# f_sam by hand from the ACS table: population share by sex and age in a mode's tracts
+yld_per_injury_by_hand <- function(injury_cause, tracts) {
+  pop <- acs_table %>% filter(GEO_ID %in% tracts) %>% select(matches("^(Male|Female) ")) %>% colSums()
+  f   <- tibble(sex_age = names(pop), f_sam = pop / sum(pop))
+  cells <- safety_cells %>%
+    filter(cause == injury_cause) %>%
+    mutate(sex_age = paste(sex, age)) %>%
+    left_join(f, by = "sex_age")
+  sum(cells$f_sam * cells$YLDs / cells$Incidence)
+}
+bike_yld <- yld_per_injury_by_hand("Cyclist road injuries",    biking_tracts)
+walk_yld <- yld_per_injury_by_hand("Pedestrian road injuries", walking_tracts)
 
 check("V_DALY matches Section 7.3.7", near_rel(V_DALY, VSL / (le_shasta - 40)))
 check("low: zero outcomes -> 0", all(safety_results$SB_k[safety_results$k == "low"] == 0))
 check("average, Y = 1: 1 death avoided -> VSL / 1.04", near_rel(safety_value("average", 1), VSL / 1.04))
 check("average, Y = 20: 1 death/yr avoided -> VSL * 13.5903", near_rel(safety_value("average", 20), VSL * annuity_20))
-check("high, Y = 1: 1 bike injury avoided -> V_DALY * sum(w * d) / 1.04",
+check("f_sam sums to 1 for each mode, over both sexes and all ages",
+      all(near_rel(tapply(injury_strata$f_sam, injury_strata$mode, sum), 1)))
+check("f_sam is the same as the physical activity fractions (7.3.4)",
+      all(near_rel(sort(injury_strata$f_sam[injury_strata$mode == "Biking"]),
+                   sort(c(biking_pop_factors$Male_pop_factor, biking_pop_factors$Female_pop_factor)))))
+check("bike YLD per injury = sum(f * d), f from the biking tracts",
+      near_rel(injury_value$YLD_per_injury[injury_value$mode == "Biking"], bike_yld))
+check("pedestrian YLD per injury = sum(f * d), f from the walking tracts",
+      near_rel(injury_value$YLD_per_injury[injury_value$mode == "Walking"], walk_yld))
+check("high, Y = 1: 1 bike injury avoided -> V_DALY * sum(f * d) / 1.04",
       near_rel(safety_value("high", 1), VSL / (le_shasta - 40) * bike_yld / 1.04))
 check("YLD per injury is below 1 year (sanity check)", all(injury_value$YLD_per_injury < 1))
 
@@ -286,5 +312,7 @@ E_CO2e_annual <- 1
 biking_tracts <- "06089010300"   # leading zero
 err <- tryCatch({ run_module("physical_activity.R"); "no error" }, error = function(e) conditionMessage(e))
 check("A tract ID that isn't in the table stops with a message", grepl("Tracts not in the ACS table", err))
+err <- tryCatch({ run_module("safety.R"); "no error" }, error = function(e) conditionMessage(e))
+check("Safety also stops for a tract ID that isn't in the table", grepl("Tracts not in the ACS table", err))
 
 cat("\n", n_pass, "passed,", n_fail, "failed\n")
