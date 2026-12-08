@@ -11,6 +11,7 @@ library(tidyverse)
 monetization_dir <- paste0(project_src,"/monetization")
 
 source(file.path(monetization_dir, "parameters.R"))
+source(file.path(monetization_dir, "helpers.R"))
 
 n_pass <- 0
 n_fail <- 0
@@ -103,24 +104,47 @@ check("72 cells (2 modes x 18 ages x 2 sexes) with DALYs, YLDs and Incidence, no
 check("YLDs are not larger than DALYs", all(safety_cells$YLDs <= safety_cells$DALYs))
 
 # ---------------------------------------------------------------------------
+cat("\n== Lookup table: GDP deflator ==\n")
+check("the deflator lookup is an exact copy of the FRED download",
+      identical(readLines(deflator_file), readLines(raw_deflator_file)))
+
+# Read here without read_deflator(), so the test doesn't rely on the code it checks
+deflator_raw <- read.csv(raw_deflator_file, colClasses = "character")
+deflator_raw <- data.frame(year  = as.integer(substr(deflator_raw$observation_date, 1, 4)),
+                           value = as.numeric(deflator_raw$A191RD3A086NBEA))
+T_last <- max(deflator_raw$year)
+PI_by_hand <- function(year) {
+  PI_T <- deflator_raw$value[deflator_raw$year == T_last]
+  if (year <= T_last) return(deflator_raw$value[deflator_raw$year == year])
+  PI_T * (PI_T / deflator_raw$value[deflator_raw$year == T_last - 1])^(year - T_last)
+}
+check("one value per year, no gaps, no missing values",
+      !any(is.na(deflator_raw)) & all(diff(deflator_raw$year) == 1))
+# The report's worked examples use the download of 2026-12-08 (2024 = 125.587, 2025 = 128.893)
+deflator_is_2026_12_08 <- T_last == 2025 & PI_by_hand(2024) == 125.587 & PI_by_hand(2025) == 128.893
+
+# ---------------------------------------------------------------------------
 cat("\n== Results of the last run ==\n")
 benefits <- read_csv(benefits_file, show_col_types = FALSE)
 check("6 rows (2 horizons x 3 effect sizes), no missing values", nrow(benefits) == 6 & !any(is.na(benefits)))
 check("Total = GHG + air quality + physical activity + safety",
       all(near_rel(benefits$Total_USD, benefits$GHG_b_CO2e + benefits$AQB_PM25 + benefits$HB_total + benefits$SB_k)))
+check("B/C ratio = Total / project cost in 2025 USD", all(near_rel(benefits$BCR, benefits$Total_USD / benefits$Cost_2025USD)))
 
 # Totals for the test case that ships in project_inputs.R
 if (all(benefits$project == "Shasta test case")) {
   expected_totals <- tribble(
     ~Y, ~k,        ~expected,
-    1,  "low",     90281.87,
-    1,  "average", 383135.12,
-    1,  "high",    766784.85,
-    20, "low",     1276124.90,
-    20, "average", 5415573.17,
-    20, "high",    10838439.96)
+    1,  "low",     93893.15,
+    1,  "average", 398460.52,
+    1,  "high",    797456.24,
+    20, "low",     1327169.89,
+    20, "average", 5632196.09,
+    20, "high",    11271977.56)
   totals <- left_join(expected_totals, benefits, by = c("Y", "k"))
   check("Shasta test case totals", all(abs(totals$Total_USD - totals$expected) < 0.01))
+  check("Shasta test case cost: $1,000,000 in 2026 USD -> 1,000,000 * PI_2025 / PI_2026 in 2025 USD",
+        all(near_rel(benefits$Cost_2025USD, 1e6 * PI_by_hand(2025) / PI_by_hand(2026))))
 } else {
   cat("SKIP: Shasta test case totals (the last run was another project)\n")
 }
@@ -129,7 +153,9 @@ if (all(benefits$project == "Shasta test case")) {
 # Test inputs for the modules (not a real project)
 # ---------------------------------------------------------------------------
 project_county     <- "Shasta"
-project_start_year <- 2025
+project_opening_year <- 2025
+project_cost       <- 1000000
+cost_estimate_year <- 2027
 E_CO2e_annual      <- 1        # 1 tonne per year
 E_PM25_annual      <- 1        # 1 tonne per year
 
@@ -146,44 +172,51 @@ safety_outcomes <- expand_grid(mode = c("Biking", "Walking"), outcome = c("death
                         mode == "Biking" & outcome == "injury" & k == "high"    ~ 1,
                         TRUE ~ 0))
 
-annuity_20 <- (1 - 1.04^-20) / 0.04   # 13.5903
+annuity_20 <- (1 - 1.04^-20) / 0.04 * 1.04   # 14.1339: 20 years, year 1 not discounted
 
 # ---------------------------------------------------------------------------
 cat("\n== Discounting ==\n")
-check("pv_sum(1, 20, 0.04) = 13.5903", near_rel(pv_sum(1, 20, 0.04), annuity_20))
-check("pv_sum(1, 1, 0.04) = 1 / 1.04", near_rel(pv_sum(1, 1, 0.04), 1 / 1.04))
+check("pv_sum(1, 20, 0.04) = 14.1339", near_rel(pv_sum(1, 20, 0.04), annuity_20))
+check("pv_sum(1, 1, 0.04) = 1: the opening year is not discounted", near_rel(pv_sum(1, 1, 0.04), 1))
+check("pv_sum(1, 2, 0.04) = 1 + 1 / 1.04", near_rel(pv_sum(1, 2, 0.04), 1 + 1 / 1.04))
 
 # ---------------------------------------------------------------------------
 cat("\n== GHG (7.1) ==\n")
 run_module("ghg.R")
 
 # SCC for a tonne emitted in a given year, 2025 USD
-scc_by_hand <- function(year) 185 * 1.223161 * 1.02^(year - 2020)
-check("SCC for 2020 emissions = 185 x 1.223161 (2020 to 2025 USD, GDP deflator)",
-      near_rel(scc_table$SCC_2025USD_per_tonne[scc_table$year == 2020], 226.2848, tol = 1e-6))
+scc_by_hand <- function(year) 185 * PI_by_hand(2025) / PI_by_hand(2020) * 1.02^(year - 2020)
+check("SCC for 2020 emissions = 185 x PI_2025 / PI_2020 (2020 to 2025 USD, GDP deflator)",
+      near_rel(scc_table$SCC_2025USD_per_tonne[scc_table$year == 2020], scc_by_hand(2020)))
+if (deflator_is_2026_12_08) {
+  check("SCC for 2020 emissions = 185 x 1.223161 = 226.2848 (2026-12-08 deflator download)",
+        near_rel(scc_table$SCC_2025USD_per_tonne[scc_table$year == 2020], 226.2848, tol = 1e-6))
+} else {
+  cat("SKIP: SCC 226.2848 (the deflator file is a newer download)\n")
+}
 check("SCC grows 2% per year of emission from 2020",
       all(near_rel(scc_table$SCC_2025USD_per_tonne, scc_by_hand(scc_table$year), tol = 1e-6)))
 check("VSL = $14.2M (U.S. DOT, 2025 base year)", VSL == 14200000)
-check("Y = 1: 1 tonne -> SCC_2025 / 1.04",
-      near_rel(ghg_results$GHG_b_CO2e[ghg_results$Y == 1], scc_by_hand(2025) / 1.04, tol = 1e-6))
-check("Y = 20: 1 tonne/yr -> sum of SCC_y / 1.04^y, 2025-2044",
-      near_rel(ghg_results$GHG_b_CO2e[ghg_results$Y == 20], sum(scc_by_hand(2025:2044) / 1.04^(1:20)), tol = 1e-6))
+check("Y = 1: 1 tonne -> SCC_2025 (opening year 2025, not discounted)",
+      near_rel(ghg_results$GHG_b_CO2e[ghg_results$Y == 1], scc_by_hand(2025), tol = 1e-6))
+check("Y = 20: 1 tonne/yr -> sum of SCC_y / 1.04^(y - 1), 2025-2044",
+      near_rel(ghg_results$GHG_b_CO2e[ghg_results$Y == 20], sum(scc_by_hand(2025:2044) / 1.04^(0:19)), tol = 1e-6))
 
 E_CO2e_annual <- 1:20   # one value per year
 run_module("ghg.R")
-check("Yearly values: sum of y * SCC_y / 1.04^y",
-      near_rel(ghg_results$GHG_b_CO2e[ghg_results$Y == 20], sum(1:20 * scc_by_hand(2025:2044) / 1.04^(1:20)), tol = 1e-6))
+check("Yearly values: sum of y * SCC_y / 1.04^(y - 1)",
+      near_rel(ghg_results$GHG_b_CO2e[ghg_results$Y == 20], sum(1:20 * scc_by_hand(2025:2044) / 1.04^(0:19)), tol = 1e-6))
 E_CO2e_annual <- 1
 
-project_start_year <- 2045   # runs past 2050
+project_opening_year <- 2045   # runs past 2050
 run_module("ghg.R")
 check("No missing values when the analysis runs past 2050", all(!is.na(ghg_results$GHG_b_CO2e)))
 
-project_start_year <- 2070   # runs past the SCC table
+project_opening_year <- 2070   # runs past the SCC table
 run_module("ghg.R")
 check("Years outside the SCC table give NA, not a partial sum",
       is.na(ghg_results$GHG_b_CO2e[ghg_results$Y == 20]))
-project_start_year <- 2025
+project_opening_year <- 2025
 run_module("ghg.R")          # restore results for the total check
 
 # ---------------------------------------------------------------------------
@@ -195,15 +228,15 @@ check("c_2025 = 0.048 / 0.9071847 deaths per tonne",
       near_rel(pm25_full_table$c_y[pm25_full_table$year == 2025], c_2025))
 check("c_2027 interpolated between 2025 and 2030",
       near_rel(pm25_full_table$c_y[pm25_full_table$year == 2027], (0.048 + 2 / 5 * (0.051 - 0.048)) / 0.9071847))
-check("Y = 1: 1 tonne -> c_2025 * VSL / 1.04",
-      near_rel(aqb_results$AQB_PM25[aqb_results$Y == 1], c_2025 * VSL / 1.04))
+check("Y = 1: 1 tonne -> c_2025 * VSL (not discounted)",
+      near_rel(aqb_results$AQB_PM25[aqb_results$Y == 1], c_2025 * VSL))
 
-project_start_year <- 2045
+project_opening_year <- 2045
 run_module("air_quality.R")
 check("Years after 2050 use the 2050 value",
       near_rel(pm25_table$c_y[pm25_table$year == 2060], 0.062862 / 0.9071847))
 check("No missing values when the analysis runs past 2050", all(!is.na(pm25_table$c_y)))
-project_start_year <- 2025
+project_opening_year <- 2025
 run_module("air_quality.R")  # restore results for the total check
 
 # ---------------------------------------------------------------------------
@@ -242,9 +275,9 @@ check("7.3.4-7.3.6: one stratum by hand (IHD, male 60-64, bike)",
 
 le_shasta <- unique(acs_table$`Life Expectancy`[acs_table$County == "Shasta"])
 check("7.3.7: V_DALY = VSL / (LE_Shasta - 40)", near_rel(V_DALY, VSL / (le_shasta - 40)))
-check("7.3.7: HB_total (Y = 1) = DALY_total * V_DALY / 1.04",
-      near_rel(hb_results$HB_total[hb_results$Y == 1], DALY_total * V_DALY / 1.04))
-check("7.3.7: HB_total (Y = 20) = DALY_total * V_DALY * 13.5903",
+check("7.3.7: HB_total (Y = 1) = DALY_total * V_DALY (not discounted)",
+      near_rel(hb_results$HB_total[hb_results$Y == 1], DALY_total * V_DALY))
+check("7.3.7: HB_total (Y = 20) = DALY_total * V_DALY * 14.1339",
       near_rel(hb_results$HB_total[hb_results$Y == 20], DALY_total * V_DALY * annuity_20))
 
 bicycling_1yrs_mmet <- 1e7   # very large -> cap binds
@@ -276,8 +309,8 @@ walk_yld <- yld_per_injury_by_hand("Pedestrian road injuries", walking_tracts)
 
 check("V_DALY matches Section 7.3.7", near_rel(V_DALY, VSL / (le_shasta - 40)))
 check("low: zero outcomes -> 0", all(safety_results$SB_k[safety_results$k == "low"] == 0))
-check("average, Y = 1: 1 death avoided -> VSL / 1.04", near_rel(safety_value("average", 1), VSL / 1.04))
-check("average, Y = 20: 1 death/yr avoided -> VSL * 13.5903", near_rel(safety_value("average", 20), VSL * annuity_20))
+check("average, Y = 1: 1 death avoided -> VSL", near_rel(safety_value("average", 1), VSL))
+check("average, Y = 20: 1 death/yr avoided -> VSL * 14.1339", near_rel(safety_value("average", 20), VSL * annuity_20))
 check("f_sam sums to 1 for each mode, over both sexes and all ages",
       all(near_rel(tapply(injury_strata$f_sam, injury_strata$mode, sum), 1)))
 check("f_sam is the same as the physical activity fractions (7.3.4)",
@@ -287,8 +320,8 @@ check("bike YLD per injury = sum(f * d), f from the biking tracts",
       near_rel(injury_value$YLD_per_injury[injury_value$mode == "Biking"], bike_yld))
 check("pedestrian YLD per injury = sum(f * d), f from the walking tracts",
       near_rel(injury_value$YLD_per_injury[injury_value$mode == "Walking"], walk_yld))
-check("high, Y = 1: 1 bike injury avoided -> V_DALY * sum(f * d) / 1.04",
-      near_rel(safety_value("high", 1), VSL / (le_shasta - 40) * bike_yld / 1.04))
+check("high, Y = 1: 1 bike injury avoided -> V_DALY * sum(f * d)",
+      near_rel(safety_value("high", 1), VSL / (le_shasta - 40) * bike_yld))
 check("YLD per injury is below 1 year (sanity check)", all(injury_value$YLD_per_injury < 1))
 
 # ---------------------------------------------------------------------------
@@ -300,7 +333,34 @@ run_module("total_benefit.R")
 check("Total has 6 rows (2 horizons x 3 effect sizes)", nrow(total_results) == 6)
 check("average, Y = 1: sum of the four benefits",
       near_rel(total_results$Total_USD[total_results$k == "average" & total_results$Y == 1],
-               (scc_by_hand(2025) + c_2025 * VSL + DALY_total * V_DALY + VSL) / 1.04, tol = 1e-6))
+               scc_by_hand(2025) + c_2025 * VSL + DALY_total * V_DALY + VSL, tol = 1e-6))
+
+# ---------------------------------------------------------------------------
+cat("\n== Project cost and B/C ratio (7.6) ==\n")
+check("PI for every year in the file is the FRED value",
+      all(sapply(deflator_raw$year, price_index) == deflator_raw$value))
+check("PI after the last year T: PI_T * (PI_T / PI_(T-1))^(S - T), 1 and 5 years out",
+      near_rel(price_index(T_last + 1), PI_by_hand(T_last + 1)) & near_rel(price_index(T_last + 5), PI_by_hand(T_last + 5)))
+err <- tryCatch({ price_index(min(deflator_raw$year) - 1); "no error" }, error = function(e) conditionMessage(e))
+check("A cost estimate year before the file stops with a message", grepl("starts in", err))
+
+if (deflator_is_2026_12_08) {
+  check("PI_2027 = 128.893 * (128.893 / 125.587)^2 = 135.768 (2026-12-08 download)", abs(price_index(2027) - 135.768) < 0.001)
+  check("$1,000,000 in 2027 USD = $949,360 in 2025 USD (report 7.6 example)",
+        abs(1e6 * price_index(2025) / price_index(2027) - 949360) < 1)
+  check("$1,000,000 in 2024 USD = $1,026,324 in 2025 USD (report 7.6 example)",
+        abs(1e6 * price_index(2025) / price_index(2024) - 1026324) < 1)
+  check("PI_2025 / PI_2020 = 1.223161 (SCC conversion)", near_rel(price_index(2025) / price_index(2020), 1.223161, tol = 1e-6))
+} else {
+  cat("SKIP: report 7.6 worked examples (the deflator file is a newer download)\n")
+}
+
+check("C_2025 = C_S * PI_2025 / PI_S (S = 2027)",
+      all(near_rel(total_results$Cost_2025USD, 1e6 * PI_by_hand(2025) / PI_by_hand(2027))))
+check("BCR = Total / C_2025", all(near_rel(total_results$BCR, total_results$Total_USD / total_results$Cost_2025USD)))
+check("average, Y = 1: BCR by hand",
+      near_rel(total_results$BCR[total_results$k == "average" & total_results$Y == 1],
+               (scc_by_hand(2025) + c_2025 * VSL + DALY_total * V_DALY + VSL) / (1e6 * PI_by_hand(2025) / PI_by_hand(2027)), tol = 1e-6))
 
 # ---------------------------------------------------------------------------
 cat("\n== Input errors ==\n")
@@ -308,6 +368,11 @@ E_CO2e_annual <- NA
 err <- tryCatch({ run_module("ghg.R"); "no error" }, error = function(e) conditionMessage(e))
 check("A missing input stops with a message", grepl("Fill in these inputs", err))
 E_CO2e_annual <- 1
+
+project_cost <- NA
+err <- tryCatch({ run_module("total_benefit.R"); "no error" }, error = function(e) conditionMessage(e))
+check("A missing project cost stops with a message", grepl("Fill in these inputs", err))
+project_cost <- 1000000
 
 biking_tracts <- "06089010300"   # leading zero
 err <- tryCatch({ run_module("physical_activity.R"); "no error" }, error = function(e) conditionMessage(e))

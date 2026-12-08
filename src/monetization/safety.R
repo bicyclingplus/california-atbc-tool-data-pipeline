@@ -1,6 +1,6 @@
 # Safety monetization (report Section 7.5)
 #
-#   SB_k  = sum over y = 1..Y, modes m, outcomes o of  (OC_mok * VO_mo) / (1 + r)^y
+#   SB_k  = sum over y = 1..Y, modes m, outcomes o of  (OC_mok * VO_mo) / (1 + r)^(y - 1)
 #           OC > 0 = outcomes avoided
 #
 #   VO_mo = VSL                                    if o = death
@@ -51,7 +51,7 @@ value_per_outcome <- bind_rows(
   tibble(mode = c("Biking", "Walking"), outcome = "death", VO = VSL),
   injury_value %>% transmute(mode, outcome = "injury", VO = VO_injury))
 
-# Step 5: SB_k = sum over y, m, o of (OC_mok * VO_mo) / (1 + r)^y
+# Step 5: SB_k = sum over y, m, o of (OC_mok * VO_mo) / (1 + r)^(y - 1)
 annual_safety <- safety_outcomes %>%
   left_join(value_per_outcome, by = c("mode", "outcome")) %>%
   mutate(annual_benefit_USD = OC * VO)
