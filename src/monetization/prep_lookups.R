@@ -103,49 +103,9 @@ write_csv(acs_lookup, acs_file)
 if (!file.copy(raw_gbd_disease_file, gbd_disease_file, overwrite = TRUE)) stop("Could not copy ", raw_gbd_disease_file)
 
 # ---------------------------------------------------------------------------
-# 6. Road injury burden and SWITRS injury shares by age and sex (7.5)
+# 6. Road injury burden by age and sex (7.5): CA 2023 rates per 100,000
 # ---------------------------------------------------------------------------
-# w_sam = n_sam / sum_s sum_a n_sam: share of non-fatal injury victims, SWITRS
-# 2019-2023. Sums to 1 over both sexes and all ages within a mode.
-# Same rules as summarize_injury_age_sex() in src/functions/export.R (keep the two
-# in step):
-#   VICTIM_ROLE 3 = pedestrian, 4 = bicyclist
-#   VICTIM_DEGREE_OF_INJURY 2-7 = non-fatal (2-4 legacy SWITRS codes, 5-7 CCRS codes);
-#   1 = killed is excluded because deaths are valued at VSL
-#   unknown sex or age dropped
-victim_counts <- read_csv(raw_switrs_file, show_col_types = FALSE,
-                          col_select = c(VICTIM_ROLE, VICTIM_SEX, VICTIM_AGE, VICTIM_DEGREE_OF_INJURY),
-                          col_types = cols(.default = col_character())) %>%
-  mutate(role   = suppressWarnings(as.integer(VICTIM_ROLE)),
-         degree = suppressWarnings(as.integer(VICTIM_DEGREE_OF_INJURY)),
-         age_n  = suppressWarnings(as.numeric(VICTIM_AGE))) %>%
-  filter(role %in% c(3, 4),
-         degree %in% 2:7,
-         VICTIM_SEX %in% c("M", "F"),
-         !is.na(age_n), age_n >= 0, age_n < 998) %>%
-  mutate(cause = if_else(role == 4, "Cyclist road injuries", "Pedestrian road injuries"),
-         sex   = if_else(VICTIM_SEX == "M", "Male", "Female"),
-         age   = as.character(cut(age_n, age_breaks, labels = age_labels, right = FALSE))) %>%
-  count(cause, sex, age, name = "n_sam")
-
-injury_weights <- expand_grid(cause = c("Pedestrian road injuries", "Cyclist road injuries"),
-                              sex   = c("Male", "Female"),
-                              age   = age_labels) %>%
-  left_join(victim_counts, by = c("cause", "sex", "age")) %>%
-  mutate(n_sam = replace_na(n_sam, 0)) %>%
-  group_by(cause) %>%
-  mutate(w_sam = n_sam / sum(n_sam)) %>%
-  ungroup() %>%
-  transmute(population_group = "All Population", measure = "w_sam", location = "California",
-            sex, age, cause, metric = "Share", val = w_sam)
-
-# The IHME download without its "All ages" rows, plus the w_sam rows. The measures are DALYs,
-# YLDs and Incidence (rates per 100,000, CA 2023) and w_sam (share, SWITRS 2019-2023; no
-# year or bounds). safety.R calculates YLDs per case, d_sam, from these rows.
-gbd_safety_lookup <- read_csv(raw_gbd_injury_file, show_col_types = FALSE) %>%
-  filter(age != "All ages") %>%
-  bind_rows(injury_weights)
-
-if (any(is.na(gbd_safety_lookup$val))) stop("The safety table has missing values")
-
-write_csv(gbd_safety_lookup, gbd_safety_file, na = "")
+# Copy of the IHME download: DALYs, YLDs and Incidence for pedestrian and cyclist road
+# injuries, by sex and age, plus "All ages" rows. safety.R calculates YLDs per case,
+# d_sam, from these rows and weights them by the buffer population (f_sam).
+if (!file.copy(raw_gbd_injury_file, gbd_safety_file, overwrite = TRUE)) stop("Could not copy ", raw_gbd_injury_file)

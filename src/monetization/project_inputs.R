@@ -11,7 +11,7 @@ project_name       <- "Shasta test case"
 project_county     <- "Shasta"          # county name as in the ACS lookup table, without "County"
 project_start_year <- 2026
 
-# Census tracts that intersect each mode's buffer (Section 7.3.4).
+# Census tracts that intersect each mode's buffer (Sections 7.3.4 and 7.5).
 # 10 digits, no leading zero.
 biking_tracts  <- c("6089010300", "6089011300", "6089010803", "6089010900")   # 1.0-mile buffer
 walking_tracts <- c("6089011300")                                             # 0.25-mile buffer

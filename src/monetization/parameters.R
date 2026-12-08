@@ -58,7 +58,6 @@ raw_life_exp_file   <- "data_raw/county_health_rankings/2025 County Health Ranki
 raw_gbd_disease_file <- "data_raw/ihme_gbd_2023/IHME-GBD_2023_RAW.csv"
 raw_gbd_injury_file <- "data_raw/ihme_gbd_2023/IHME-GBD_2023_DATA-bike-ped-withYLD.csv"
 raw_rr_file         <- "data_raw/ithim/ITHIM_RR_TABLE.csv"
-raw_switrs_file     <- "data_raw/switrs_2019_2023/VICTIM_PED_BIKE_2019-2023_20240912.csv"
 
 # ---------------------------------------------------------------------------
 # Outputs
@@ -68,7 +67,7 @@ out_dir <- "data_processed/monetization"
 # Lookup tables: written by prep_lookups.R, read by the modules and the web tool
 acs_file        <- file.path(out_dir, "clean_acs_lifeExpectancy_data.csv")
 gbd_disease_file <- file.path(out_dir, "IHME-GBD_2023_RAW.csv")
-gbd_safety_file <- file.path(out_dir, "gbd_switrs_safety_by_age_sex.csv")
+gbd_safety_file <- file.path(out_dir, "IHME-GBD_2023_DATA-bike-ped-withYLD.csv")
 rr_file         <- file.path(out_dir, "ITHIM_RR_TABLE.csv")
 pm25_file       <- file.path(out_dir, "pm25_deaths_per_tonne_2020_2050.csv")
 scc_file        <- file.path(out_dir, "scc_2025usd_per_tonne.csv")
@@ -103,6 +102,29 @@ county_life_expectancy <- function(county) {
     mean()
   if (is.na(LE)) stop("No life expectancy found for county: ", county)
   LE
+}
+
+# Population fractions f_sam = N_sam / sum_s sum_a N_sam over the tracts in one mode's
+# buffer (ACS 2023). Used for physical activity (7.3.4) and safety (7.5).
+# One row per age group with Male_pop_factor and Female_pop_factor, which sum to 1 over
+# both sexes and all ages.
+population_fractions <- function(tracts) {
+  acs <- read_csv(acs_file, show_col_types = FALSE, col_types = cols(GEO_ID = col_character()))
+  missing_tracts <- setdiff(tracts, acs$GEO_ID)
+  if (length(missing_tracts) > 0) {
+    stop("Tracts not in the ACS table (use 10 digits, no leading zero): ", paste(missing_tracts, collapse = ", "))
+  }
+  acs %>%
+    filter(GEO_ID %in% tracts) %>%
+    select(GEO_ID, matches("^(Male|Female) ")) %>%
+    pivot_longer(cols = -GEO_ID, names_to = "sex_age", values_to = "population") %>%
+    mutate(sex = word(sex_age, 1),
+           age = str_remove(sex_age, "^(Male|Female) ")) %>%
+    group_by(age, sex) %>%
+    summarise(pop = sum(population), .groups = "drop") %>%
+    mutate(pop_factor = pop / sum(pop)) %>%
+    select(age, sex, pop_factor) %>%
+    pivot_wider(names_from = sex, values_from = pop_factor, names_glue = "{sex}_pop_factor")
 }
 
 # Stop if missing project inputs
