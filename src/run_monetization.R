@@ -78,8 +78,8 @@ intermediates <- bind_rows(
          value = scc_lookup$SCC_2025USD_per_tonne[scc_lookup$year == project_opening_year]),
   tibble(section = "7.2", item = "PM2.5 c_y in opening year", units = "deaths/tonne",
          value = pm25_lookup$pm25_mortality_per_tonne[pm25_lookup$year == opening_lookup_year]),
-  tibble(section = "7.3.7", item = "County life expectancy", units = "years",   value = LE_county),
-  tibble(section = "7.3.7", item = "V_DALY",                 units = "USD/DALY", value = V_DALY),
+  tibble(section = "7.4",   item = "County life expectancy", units = "years",   value = LE_county),
+  tibble(section = "7.4",   item = "V_DALY",                 units = "USD/DALY", value = V_DALY),
 
   pa_by_k %>%
     pivot_longer(-c(mode, k), names_to = "item") %>%

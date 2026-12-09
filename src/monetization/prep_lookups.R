@@ -44,7 +44,7 @@ write_csv(pm25_lookup, pm25_file)
 write_csv(read_csv(raw_rr_file, show_col_types = FALSE), rr_file)
 
 # ---------------------------------------------------------------------------
-# Tract population by age and sex (7.3.4) with county life expectancy (7.3.7)
+# Tract population by age and sex (7.3.4) with county life expectancy (7.4)
 # ---------------------------------------------------------------------------
 # ACS table B01001 male lines -> GBD age groups (labels in Column-Metadata.csv).
 # The female line for the same ages is the male line + 24.

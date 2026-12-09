@@ -135,16 +135,16 @@ check("B/C ratio = Total / project cost in 2025 USD", all(near_rel(benefits$BCR,
 if (all(benefits$project == "Shasta test case")) {
   expected_totals <- tribble(
     ~Y, ~k,        ~expected,
-    1,  "low",     93893.15,
-    1,  "average", 398460.52,
-    1,  "high",    797456.24,
-    20, "low",     1327169.89,
-    20, "average", 5632196.09,
-    20, "high",    11271977.56)
+    1,  "low",     159737.91,
+    1,  "average", 667869.44,
+    1,  "high",    1349130.99,
+    20, "low",     2257815.71,
+    20, "average", 9440005.46,
+    20, "high",    19069315.08)
   totals <- left_join(expected_totals, benefits, by = c("Y", "k"))
   check("Shasta test case totals", all(abs(totals$Total_USD - totals$expected) < 0.01))
-  check("Shasta test case cost: $1,000,000 in 2026 USD -> 1,000,000 * PI_2025 / PI_2026 in 2025 USD",
-        all(near_rel(benefits$Cost_2025USD, 1e6 * PI_by_hand(2025) / PI_by_hand(2026))))
+  check("Shasta test case cost: $2,500,000 in 2025 USD (no conversion)",
+        all(near_rel(benefits$Cost_2025USD, 2.5e6)))
 } else {
   cat("SKIP: Shasta test case totals (the last run was another project)\n")
 }
@@ -243,9 +243,9 @@ run_module("air_quality.R")  # restore results for the total check
 cat("\n== Physical activity (7.3) ==\n")
 run_module("physical_activity.R")
 
-check("7.3.1: P_bike = daily BMT / 1.9", near_rel(project_bicycling_population, 100 / 1.9))
+check("7.3.1: P_bike = daily BMT / 1.94", near_rel(project_bicycling_population, 100 / 1.94))
 check("7.3.2: dMMHW_bike = mMET / (365 * P) * 7",
-      near_rel(weekly_biking_mmet_per_capita, 10000 / (365 * 100 / 1.9) * 7))
+      near_rel(weekly_biking_mmet_per_capita, 10000 / (365 * 100 / 1.94) * 7))
 check("7.3.3: final mMHW = baseline + project (below cap)",
       near_rel(final_biking_mmet, 2.43 + weekly_biking_mmet_per_capita))
 
@@ -270,14 +270,15 @@ check("7.3.4-7.3.6: no missing values in DALYs recovered",
 one <- dalys_recovered_bicycling %>% filter(cause == "Ischemic heart disease", age == "60-64 years")
 check("7.3.4-7.3.6: one stratum by hand (IHD, male 60-64, bike)",
       near_rel(one$Male_DALYs_recovered,
-               (one$Male_Incidence / 100000) * one$Male_pop_factor * (100 / 1.9) * 0.837 *
+               (one$Male_Incidence / 100000) * one$Male_pop_factor * (100 / 1.94) * 0.837 *
                  (1 - 0.9764^(final_biking_mmet - 2.43)) * one$Male_DALYs_per_case))
 
 le_shasta <- unique(acs_table$`Life Expectancy`[acs_table$County == "Shasta"])
-check("7.3.7: V_DALY = VSL / (LE_Shasta - 40)", near_rel(V_DALY, VSL / (le_shasta - 40)))
-check("7.3.7: HB_total (Y = 1) = DALY_total * V_DALY (not discounted)",
+v_daly_by_hand <- VSL / ((1 - 1.04^-(le_shasta - 40)) / 0.04)   # VSL spread over LE - 40 years at 4%
+check("7.4: V_DALY = VSL / [(1 - 1.04^-(LE_Shasta - 40)) / 0.04]", near_rel(V_DALY, v_daly_by_hand))
+check("7.4: HB_total (Y = 1) = DALY_total * V_DALY (not discounted)",
       near_rel(hb_results$HB_total[hb_results$Y == 1], DALY_total * V_DALY))
-check("7.3.7: HB_total (Y = 20) = DALY_total * V_DALY * 14.1339",
+check("7.4: HB_total (Y = 20) = DALY_total * V_DALY * 14.1339",
       near_rel(hb_results$HB_total[hb_results$Y == 20], DALY_total * V_DALY * annuity_20))
 
 bicycling_1yrs_mmet <- 1e7   # very large -> cap binds
@@ -307,7 +308,7 @@ yld_per_injury_by_hand <- function(injury_cause, tracts) {
 bike_yld <- yld_per_injury_by_hand("Cyclist road injuries",    biking_tracts)
 walk_yld <- yld_per_injury_by_hand("Pedestrian road injuries", walking_tracts)
 
-check("V_DALY matches Section 7.3.7", near_rel(V_DALY, VSL / (le_shasta - 40)))
+check("V_DALY matches Section 7.4", near_rel(V_DALY, v_daly_by_hand))
 check("low: zero outcomes -> 0", all(safety_results$SB_k[safety_results$k == "low"] == 0))
 check("average, Y = 1: 1 death avoided -> VSL", near_rel(safety_value("average", 1), VSL))
 check("average, Y = 20: 1 death/yr avoided -> VSL * 14.1339", near_rel(safety_value("average", 20), VSL * annuity_20))
@@ -321,7 +322,7 @@ check("bike YLD per injury = sum(f * d), f from the biking tracts",
 check("pedestrian YLD per injury = sum(f * d), f from the walking tracts",
       near_rel(injury_value$YLD_per_injury[injury_value$mode == "Walking"], walk_yld))
 check("high, Y = 1: 1 bike injury avoided -> V_DALY * sum(f * d)",
-      near_rel(safety_value("high", 1), VSL / (le_shasta - 40) * bike_yld))
+      near_rel(safety_value("high", 1), v_daly_by_hand * bike_yld))
 check("YLD per injury is below 1 year (sanity check)", all(injury_value$YLD_per_injury < 1))
 
 # ---------------------------------------------------------------------------

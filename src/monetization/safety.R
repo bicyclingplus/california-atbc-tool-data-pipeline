@@ -15,9 +15,9 @@
 check_inputs(project_county = project_county, biking_tracts = biking_tracts,
              walking_tracts = walking_tracts, safety_outcomes = safety_outcomes$OC)
 
-# Step 1: V_DALY (same as Section 7.3.7)
+# Step 1: V_DALY = VSL / [(1 - (1 + r)^-(LE_county - 40)) / r] (same as Section 7.4)
 LE_county <- county_life_expectancy(project_county)
-V_DALY    <- VSL / (LE_county - VSL_reference_age)
+V_DALY    <- value_per_daly(VSL, LE_county, VSL_reference_age, r)
 
 # Step 2: f_sam for each mode's buffer (bike injuries: biking tracts; pedestrian
 # injuries: walking tracts)

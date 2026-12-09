@@ -39,6 +39,16 @@ annual_values <- function(x, Y) {
   x[1:Y]
 }
 
+# Value of one DALY (7.4): VSL spread over the remaining life years, discounted at r
+#   V_DALY = VSL / [(1 - (1 + r)^-(LE - ref_age)) / r]
+# The bracket is the present value of $1 a year for LE - ref_age years. Used for
+# physical activity (7.4) and avoided injuries (7.5).
+value_per_daly <- function(VSL, LE, ref_age, r) {
+  n <- LE - ref_age
+  if (n <= 0) stop("Life expectancy (", LE, ") must be above the VSL reference age (", ref_age, ")")
+  VSL / ((1 - (1 + r)^(-n)) / r)
+}
+
 # County life expectancy at birth (County Health Rankings 2025)
 county_life_expectancy <- function(county) {
   LE <- read_csv(acs_file, show_col_types = FALSE) %>%

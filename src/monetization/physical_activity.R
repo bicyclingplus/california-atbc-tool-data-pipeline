@@ -75,11 +75,11 @@ DALY_b <- sum(dalys_recovered_bicycling$Male_DALYs_recovered + dalys_recovered_b
 DALY_w <- sum(dalys_recovered_walking$Male_DALYs_recovered   + dalys_recovered_walking$Female_DALYs_recovered)
 DALY_total <- DALY_b + DALY_w
 
-# Step 11 (7.3.7): Value of one DALY  V_DALY = VSL / (LE_county - 40)
+# Step 11 (7.4): Value of one DALY  V_DALY = VSL / [(1 - (1 + r)^-(LE_county - 40)) / r]
 LE_county <- county_life_expectancy(project_county)
-V_DALY    <- VSL / (LE_county - VSL_reference_age)
+V_DALY    <- value_per_daly(VSL, LE_county, VSL_reference_age, r)
 
-# Step 12 (7.3.7): HB_total = sum over y = 1..Y of DALY_total * V_DALY / (1 + r)^(y - 1)
+# Step 12 (7.4): HB_total = sum over y = 1..Y of DALY_total * V_DALY / (1 + r)^(y - 1)
 DALY_benefits_1yr <- DALY_total * V_DALY   # undiscounted annual benefit
 
 hb_results <- tibble(Y = Y_list, HB_total = NA_real_)

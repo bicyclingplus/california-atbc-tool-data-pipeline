@@ -33,14 +33,14 @@ ithim_pm25_anchors <- tribble(
 short_ton_per_tonne <- 0.9071847   # 1 short ton = 0.9071847 metric tonnes
 
 # 7.3 Physical activity
-avg_bicycling_distance <- 1.9   # miles, one-way trip (CHTS 2012)
-avg_walking_distance   <- 0.55  # miles, one-way trip (CHTS 2012)
+avg_bicycling_distance <- 1.94  # miles, mean trip distance (CHTS 2012, Table 6; same as 4.6.1)
+avg_walking_distance   <- 0.55  # miles, mean trip distance (CHTS 2012, Table 6; same as 4.6.1)
 baseline_weekly_mmet   <- 2.43  # baseline mMET-hours/week (BRFSS 2023, CA; brfss_baseline.R)
 proportion_sufficiently_active   <- 0.163                                # brfss_baseline.R
 proportion_insufficiently_active <- 1 - proportion_sufficiently_active   # q = 0.837
 mmet_cap <- 10                  # cap on TOTAL weekly mMET-hours (baseline + project)
 
-# 7.3.7 Value of a DALY
+# 7.4 Value of a DALY
 VSL_reference_age <- 40         # VSL = value at reference age 40 (Kearley, 2025)
 
 # Age groups used by GBD 2023
