@@ -242,6 +242,8 @@ list(
   tar_target(
     ped_train,
     partitioned_data$nodes_train %>%
+      # CAT along-link (screenline/path) counts -> crossing scale (see PED_ALONG_K in modeling.R)
+      mutate(aadp = if_else(source == "CAT_Portal" & !(location_type %in% "Intersection"), aadp * PED_ALONG_K, aadp)) %>%
       mutate(across(where(is.numeric), ~tidyr::replace_na(., 0))) %>%
       bind_cols(extract_ambient(strava_grid, .))
   ),

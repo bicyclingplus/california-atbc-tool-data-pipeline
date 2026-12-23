@@ -575,7 +575,7 @@ snap_counts_to_network <- function(counts_df, network_list) {
     
     nodes_train <- nodes_final[node_idx, ] %>%
       bind_cols(st_drop_geometry(ped_sf) %>% 
-                  select(aadp=raw_count, source, spatial_id, year))
+                  select(aadp=raw_count, source, spatial_id, year, any_of("location_type")))   # location_type: along-link vs crossing (ped_train)
   }
   
   return(list(

@@ -40,6 +40,15 @@ PREDICTORS_BASE <- c(
 PREDICTORS_A <- c("strava_vol_total", PREDICTORS_BASE)   # existing network
 PREDICTORS_B <- PREDICTORS_BASE                          # new off-street paths
 
+# Pedestrian along-link counts vs intersection crossings. CAT Data Portal ped counts
+# (other than location_type "Intersection") count people walking along one street or
+# path. The UCB and Caltrans ped counts are intersection crossings. The ped model is
+# trained and predicted at nodes on the crossing scale so along-link counts are multiplied
+# by PED_ALONG_K (K = 2 is default which assumes intersection crossings are double the
+# link counts along) when they enter ped_train, and a link's walk volume is the average of
+# its two end nodes divided by PED_ALONG_K.
+PED_ALONG_K <- 2
+
 # LightGBM hyperparameters -- ALL behavior-affecting parameters listed explicitly
 # (no hidden defaults). Selected in TWO stages of grid search under spatial 5-fold
 # CV with early stopping (src/model_tuning): stage 1 = tweedie_variance_power x
