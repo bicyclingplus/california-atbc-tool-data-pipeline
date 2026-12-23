@@ -60,9 +60,8 @@ PED_ALONG_K <- 2
 # (2) low severe-misclassification (off-by-2, low<->high), (3) lower RMSE as the
 # tie-breaker, with the per-fold accuracy SE (~0.01) as the equivalence band.
 # Result: bike favors a heavy Tweedie power (1.9, best on all three); ped uses a
-# lower power (1.7, since higher powers buy only within-SE accuracy at worse off2
-# and RMSE) plus mild regularization incl. light row-subsampling that improves
-# ped calibration. See README_modeling.md "Hyperparameter selection".
+# lower power (1.6) plus mild L1/L2 regularization (row-subsampling on A_ped only).
+# Re-tuned 2026-12-23 (ped only; bike kept). See README_modeling.md "Hyperparameter selection".
 #
 #   target : "aadb" (bicycle) or "aadp" (pedestrian)
 #   track  : "A" (existing network, with on-link Strava) or "B" (Strava-free)
@@ -75,8 +74,8 @@ lgb_params <- function(target, track = "A") {
   p <- switch(label,
     A_bike = list(tvp = 1.9, nleaf = 63, mdil = 20, ff = 0.7, l1 = 0.0, l2 = 0.0, bag = 1.0),
     B_bike = list(tvp = 1.9, nleaf = 95, mdil = 20, ff = 0.7, l1 = 2.0, l2 = 2.0, bag = 1.0),
-    A_ped  = list(tvp = 1.7, nleaf = 63, mdil = 50, ff = 0.7, l1 = 0.5, l2 = 0.0, bag = 0.8),
-    B_ped  = list(tvp = 1.7, nleaf = 31, mdil = 20, ff = 1.0, l1 = 2.0, l2 = 2.0, bag = 0.8),
+    A_ped  = list(tvp = 1.6, nleaf = 95, mdil = 20, ff = 0.7, l1 = 0.5, l2 = 0.5, bag = 0.8),
+    B_ped  = list(tvp = 1.6, nleaf = 31, mdil = 50, ff = 0.7, l1 = 0.5, l2 = 2.0, bag = 1.0),
     stop("lgb_params: unknown target/track combination: ", label)
   )
 
