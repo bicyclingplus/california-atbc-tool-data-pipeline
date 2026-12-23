@@ -31,7 +31,7 @@ test_that("build_topology_from_links assigns shared endpoints the same node id",
   expect_equal(anyDuplicated(topo$nodes$node_id), 0)
 })
 
-test_that("map_volumes_across_network moves link bike vols to nodes (sum/2) and node ped vols to links (avg)", {
+test_that("map_volumes_across_network moves link bike vols to nodes (sum/2) and node ped vols to links (avg / PED_ALONG_K)", {
   links <- fixture_links()
   topo <- build_topology_from_links(links)
   L <- topo$links; N <- topo$nodes
@@ -49,6 +49,9 @@ test_that("map_volumes_across_network moves link bike vols to nodes (sum/2) and 
   # each link's ped vol = average of its two endpoint nodes' ped vols
   expect_true("pred_ped_vol" %in% names(res$links))
   expect_equal(nrow(res$links), nrow(L))
+  # each link's ped vol = average of its two end nodes' ped vols / PED_ALONG_K (crossings -> along-link)
+  pv <- setNames(N$pred_ped_vol, N$node_id)
+  expect_equal(res$links$pred_ped_vol, unname((pv[res$links$from] + pv[res$links$to]) / 2 / PED_ALONG_K))
 })
 
 test_that("finalize_web_network derives exposure classes and keeps the supplied functional", {

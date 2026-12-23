@@ -98,8 +98,12 @@ lookup:
   `alpha_<bike|ped>_<link|int3|int4>_<crash|injury|death>`. A new path is treated
   as a Local Road off-street path, as for the Track B volumes. Its urban/rural
   status comes from the block. Its volume class comes from the block's
-  `pred_*_vol_newpath`, classified with the cut points below. `int3` / `int4` are
-  for a new intersection where 3 / 4+ links meet. A new path end points within 30 m
+  `pred_*_vol_newpath`, classified with the cut points below. `pred_ped_vol_newpath`
+  is on the intersection-crossing scale, like the nodes' `pred_ped_vol`. The path's
+  walking volume is `pred_ped_vol_newpath / 2`, the same end-node rule as network
+  links (`PED_ALONG_K` in `src/functions/modeling.R`). Its link alphas are classified
+  with that value, and the tool uses it as the drawn path's walking volume.
+  `int3` / `int4` are for a new intersection where 3 / 4+ links meet. A new path end points within 30 m
   of an existing intersection is assumed to connect and uses the legs from that
   intersection + 1. If the path end points are > 30 m from an existing intersection,
   legs are assumed to be 3.

@@ -49,7 +49,8 @@ prepare_and_export_web_blocks <- function(data, strava_grid, bike_model, ped_mod
     # Select the location-derived model predictors (context + ambient) plus the
     # precomputed new-path volumes. The web tool spatially joins a drawn feature
     # to a block and reads pred_bike_vol_newpath (a drawn path/link) and/or
-    # pred_ped_vol_newpath (its intersections) -- no live model needed.
+    # pred_ped_vol_newpath (its intersections; crossing scale -- the drawn path's
+    # walking volume is pred_ped_vol_newpath / PED_ALONG_K) -- no live model needed.
     select(
       any_of(c(
         "emp_density", "int_density", "walk_index", "housing_total",
@@ -257,7 +258,9 @@ add_block_alphas <- function(blocks, urban_sf, appendix_files, cut_points) {
   for (m in c("Bike", "Walk")) {
     tag <- if (m == "Bike") "bike" else "ped"
     vol <- blocks[[paste0("pred_", tag, "_vol_newpath")]]
-    cls_link <- classify_exposure(vol, cut_points, "Roadway", m)
+    # Ped new-path volume is a node (crossing-scale) value; the path itself carries vol / PED_ALONG_K,
+    # the same rule as network links (map_volumes_across_network).
+    cls_link <- classify_exposure(if (tag == "ped") vol / PED_ALONG_K else vol, cut_points, "Roadway", m)
     cls_int  <- classify_exposure(vol, cut_points, "Intersection", m)
 
     idx <- match(key(m, cls_link, "Local Road", blocks$urban),
