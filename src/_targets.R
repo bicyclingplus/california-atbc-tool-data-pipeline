@@ -108,8 +108,10 @@ list(
   tar_target(ucb_ped_clean, load_ucb_ped(ucb_ped_file)),
   
   # files from https://data.ca.gov/dataset/at-count-dataset
-  tar_target(caltrans_bike_files, list.files("data_raw/atd", pattern = "caltrans_bicycle.*\\.csv", full.names = TRUE)),
-  tar_target(caltrans_ped_files, list.files("data_raw/atd", pattern = "caltrans_pedestrian.*\\.csv", full.names = TRUE)),
+  tar_target(caltrans_bike_files, list.files("data_raw/atd", pattern = "caltrans_bicycle.*\\.csv", full.names = TRUE),
+             format = "file", cue = tar_cue(mode = "always")),   # re-list each run so new yearly files are picked up
+  tar_target(caltrans_ped_files, list.files("data_raw/atd", pattern = "caltrans_pedestrian.*\\.csv", full.names = TRUE),
+             format = "file", cue = tar_cue(mode = "always")),
   
   tar_target(caltrans_bike_clean, process_caltrans_counts(caltrans_bike_files, mode = "bike")),
   tar_target(caltrans_ped_clean, process_caltrans_counts(caltrans_ped_files, mode = "ped")),

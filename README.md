@@ -38,9 +38,10 @@ Raw counts + Strava + context layers → enriched statewide network → ambient 
 (`data_raw/SWITRS_PEDBIKE_2020-2025_20260318/`) is on the drive but deliberately
 **not** used:
 
-- **Matches the exposure data.** Strava Metro volumes are 2023 and the count data
-  are mostly 2018–2023, so 2019–2023 crashes line up with the years the volume
-  estimates represent.
+- **Matches the exposure data.** Strava Metro volumes are 2023, so 2019–2023
+  crashes line up with the year the Strava-based volume estimates represent. The
+  count data span 2013–2026 but are mostly 2016–2018 (median year 2017 for bike,
+  2018 for ped).
 - **Avoids provisional data.** The most recent SWITRS year is incomplete when
   extracted: 2025 in the newer file is about 9% below 2024, and recent years grew
   by about 3% between extracts as late reports arrived.
