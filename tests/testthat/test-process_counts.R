@@ -48,6 +48,28 @@ test_that("process_caltrans_counts expands a flat-seasonality site to its daily 
   expect_equal(out$source, "Caltrans_InternalExp")
 })
 
+test_that("process_caltrans_counts treats a multi-year site as full site-years", {
+  # Daily volumes are 480 in Jun-Aug, 48 in Nov-Dec, 240 otherwise (mean of the 12
+  # monthly means is 268, so the July factor is 480 / 268 = 1.79).
+  #   A: two complete years.  B1-B3: Jan-Oct of one year (partial-year control sites).
+  #   C: one July day at 480 -> seasonally adjusted to ~268.
+  #   D: a dead counter (a full year of zeros); must be ignored, not turn the curve NA.
+  vol  <- function(d) { m <- as.integer(format(d, "%m")); ifelse(m %in% 6:8, 480, ifelse(m %in% 11:12, 48, 240)) }
+  days <- function(from, to) seq(as.Date(from), as.Date(to), by = "day")
+  site <- function(d, lat, count = vol(d)) data.frame(latitude = lat, longitude = -121.5, date = as.character(d),
+                                                      direction = "Northbound", count = count, mode = "Bicycle")
+  b_days <- days("2023-01-01", "2023-10-31")
+  raw <- rbind(site(days("2022-01-01", "2023-12-31"), 38.0),                                  # A
+               site(b_days, 38.2), site(b_days, 38.4), site(b_days, 38.6),                    # B1-B3
+               site(days("2023-01-01", "2023-12-31"), 38.8, count = 0),                       # D
+               site(as.Date("2023-07-12"), 39.0))                                             # C
+  f <- tempfile(fileext = ".csv"); readr::write_csv(raw, f)
+  out <- process_caltrans_counts(f, mode = "bike")
+  c_site <- out[out$lat == 39.0, ]
+  expect_equal(nrow(c_site), 1)
+  expect_equal(c_site$aadt, 268, tolerance = 0.02)
+})
+
 test_that("load_catportal_counts HOD-expands a 2-hour count to a full day", {
   # Build a metadata + one PERMANENT (24h) site and one 2-hour HUMAN-OBS site.
   # The permanent site defines the HOD profile; the 2-hour site must be inflated.
@@ -93,21 +115,44 @@ test_that("load_catportal_counts HOD-expands a 2-hour count to a full day", {
   expect_true("location_type" %in% names(out))
 })
 
-test_that("load_catportal_counts de-duplicates sites near existing UCB sites", {
+# Writes a mini CAT export to a temp folder for the dedup tests (one mode):
+#  - s.csv.gz:    a 1-hour manual count at (38, -121), the site placed on a UCB site
+#  - perm.csv.gz: a permanent counter at (39, -122), 24 h/day for 20 days. Needed only
+#                 because load_catportal_counts stops if no permanent counter covers
+#                 every hour (weekday + weekend) for a mode that has counts.
+write_dedup_fixture <- function(mode_code, mode_label) {
   dir <- tempfile(); dir.create(dir)
   meta <- data.frame(
-    Filename = "s.csv.gz", Year = 2023, `Agency ID` = 1, Agency = "S",
-    Mode = 1, `Mode Label` = "Pedestrian", Method = 1,
-    `Method Label` = "Human Observation", check.names = FALSE)
+    Filename = c("s.csv.gz", "perm.csv.gz"), Year = 2023, `Agency ID` = c(1, 2),
+    Agency = c("S", "P"), Mode = mode_code, `Mode Label` = mode_label, Method = c(1, 3),
+    `Method Label` = c("Human Observation", "Permanent automated counter"), check.names = FALSE)
   readr::write_csv(meta, file.path(dir, "counts_zip_metadata.csv"))
   rows <- data.frame(
     interval_start = "6/1/2023, 8:00:00 AM", interval_length = 60, volume = 5,
     latitude = 38.0, longitude = -121.0, bearing_dir = NA, location_type = "Mid-block",
     agency_name = "S")
   readr::write_csv(rows, gzfile(file.path(dir, "s.csv.gz")))
+  perm_rows <- do.call(rbind, lapply(1:20, function(d) data.frame(
+    interval_start = sprintf("1/%d/2023, %d:00:00 %s", d, ((0:23) %% 12) + 1,
+                             ifelse(0:23 < 12, "AM", "PM")),
+    interval_length = 60, volume = 10, latitude = 39.0, longitude = -122.0,
+    bearing_dir = NA, location_type = "Mid-block", agency_name = "P")))
+  readr::write_csv(perm_rows, gzfile(file.path(dir, "perm.csv.gz")))
+  dir
+}
 
-  # A UCB site at the exact same coordinate -> the CAT site should be dropped.
+test_that("load_catportal_counts de-duplicates CAT bike sites near existing UCB bike sites", {
+  dir <- write_dedup_fixture(2, "Bicycle")
+  # A UCB bike site at the exact same coordinate -> the CAT bike site should be dropped.
   ucb <- data.frame(lat = 38.0, lon = -121.0)
   out <- load_catportal_counts(dir, ucb_sites = ucb, dedup_dist_m = 30)
-  expect_equal(nrow(out), 0)
+  expect_false(any(out$lat == 38.0))
+  expect_true(any(out$lat == 39.0))   # permanent site far from UCB is kept
+})
+
+test_that("load_catportal_counts keeps CAT ped sites near UCB sites (screenlines != crossings)", {
+  dir <- write_dedup_fixture(1, "Pedestrian")
+  ucb <- data.frame(lat = 38.0, lon = -121.0)
+  out <- load_catportal_counts(dir, ucb_sites = ucb, dedup_dist_m = 30)
+  expect_true(any(out$lat == 38.0))
 })

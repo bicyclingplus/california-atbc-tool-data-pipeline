@@ -118,18 +118,25 @@ list(
   # incl. Trail / Mid-block facilities the UCB data lacks. Hourly counts expanded
   # via the internal-seasonality method; de-duplicated against UCB sites.
   tar_target(
+    catdp_dir,
+    {
+      d <- list.dirs("data_raw/catdp", recursive = FALSE)
+      d <- sort(d[grepl("counts_export_[0-9]{8}$", d)])
+      if (length(d) == 0) stop("No data_raw/catdp/counts_export_YYYYMMDD folder found")
+      tail(d, 1)   # newest export (folder name date sorts lexically)
+    },
+    cue = tar_cue(mode = "always")   # only adds a newly added export folder
+  ),
+  tar_target(
     catportal_files,
-    list.files("data_raw/catdp", pattern = "\\.csv\\.gz$|counts_zip_metadata\\.csv$", full.names = TRUE),
+    list.files(catdp_dir, pattern = "\\.csv\\.gz$|counts_zip_metadata\\.csv$", full.names = TRUE),
     format = "file"
   ),
   tar_target(
     catportal_clean,
     load_catportal_counts(
-      catdp_dir = "data_raw/catdp",
-      ucb_sites = bind_rows(
-        ucb_bike_clean %>% select(lat, lon),
-        ucb_ped_clean  %>% select(lat, lon)
-      ),
+      catdp_dir = dirname(catportal_files[1]),
+      ucb_sites = ucb_bike_clean %>% select(lat, lon),   # bike-only dedup (CAT ped screenlines != UCB ped crossings)
       dedup_dist_m = 30
     )
   ),

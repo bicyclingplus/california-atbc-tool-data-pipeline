@@ -123,7 +123,7 @@ and above it is High.
 
 ## Modeling bike and pedestrian demand
 
-See standalone README_modeleing.md for details
+See standalone README_modeling.md for details
 
 ### Function files
 
