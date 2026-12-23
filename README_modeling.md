@@ -42,7 +42,7 @@ Volumes are modeled with gradient-boosted decision trees (LightGBM) under a Twee
 - **Existing-network model (Track A).** Includes on-link Strava among its predictors. Its fitted volumes are written to the network output layers.
 - **New-facility model (Track B).** Excludes on-link Strava and relies on ambient activity and contextual covariates, enabling prediction for proposed off-street paths that have no prior activity record. Its predictions for a new off-street path are precomputed per context block in the pipeline and included as columns on `context_blocks.geojson`, so the web tool reads a value from a user drawn path and nodes spatially joined to the context blocks.
 
-Bike models are at the bi-directional volume roadway (link) level, and pedestrian modes at total crossing volume intersection (node) level.
+Bike models are at the bi-directional volume roadway (link) level, and pedestrian modes at total crossing volume intersection (node) level. Pedestrian counts that measure people walking along a street or path (CAT Data Portal sites other than intersection counts) are converted to the crossing scale by doubling the volume before training, and a link's pedestrian volume is the average of its two end nodes divided by 2 to convert back to link level volume. The doubling/halving is a rough conversion to a unified crossing volme for modeling that worked well in cross-valition.
 
 ## Validation and performance metrics
 

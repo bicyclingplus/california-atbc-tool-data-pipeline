@@ -315,7 +315,8 @@ map_volumes_across_network <- function(links, nodes) {
     mutate(pred_bike_vol = replace_na(pred_bike_vol, 0))
   
   # Assign Node Ped Volume to Links ---
-  # Aaverage pedestrian volume of the 'source' and 'target' nodes
+  # Average pedestrian volume of the 'source' and 'target' nodes, divided by PED_ALONG_K:
+  # node volumes are on the crossing scale, links carry people walking along them.
   node_ped_lookup <- nodes %>%
     st_drop_geometry() %>%
     select(node_id, pred_ped_vol)
@@ -329,7 +330,7 @@ map_volumes_across_network <- function(links, nodes) {
     rename(ped_vol_end = pred_ped_vol) %>%
     # Calculate average
     mutate(
-      pred_ped_vol = (replace_na(ped_vol_start, 0) + replace_na(ped_vol_end, 0)) / 2
+      pred_ped_vol = (replace_na(ped_vol_start, 0) + replace_na(ped_vol_end, 0)) / 2 / PED_ALONG_K
     ) %>%
     select(-ped_vol_start, -ped_vol_end)
   
