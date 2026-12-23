@@ -13,8 +13,7 @@ Count data are assembled from four sources.
 **California SHS pedestrian exposure model (Griswold et al. 2019).** Annual pedestrian volume estimates for intersections on the California State Highway System, produced under a direct-demand framework. These form the primary pedestrian training set.
 
 **Caltrans Active Transportation count dataset
-([data.ca.gov](https://data.ca.gov/dataset/at-count-dataset)).** Continuous counts from the Caltrans Distric pilot program video analytics on state highways.  These sites are low-volume but continuously observed, extending the sample into the low-demand areas that conventional count programs under-represent. Some of the data
-seems to be from Eco-counters which are duplicated in the CATDP (next source).
+([data.ca.gov](https://data.ca.gov/dataset/at-count-dataset)).** Continuous hourly counts from Caltrans district pilot programs on state highways, collected by vendors primarily with video analytics (2023–2025). These sites are low-volume but continuously observed, extending the sample into the low-demand areas that conventional count programs under-represent. The Data Portal (next source) holds a copy of part of this dataset under the agency "Caltrans". That copy is dropped, and the Caltrans files are used directly.
 
 **California Active Transportation Data Portal
 ([catdataportal.berkeley.edu](https://catdataportal.berkeley.edu/)).** Additional bicycle and pedestrian count sites contributed by agencies statewide, the majority short-duration manual counts, some continuous data from Eco-counter.
@@ -22,11 +21,11 @@ seems to be from Eco-counters which are duplicated in the CATDP (next source).
 ### Inclusion, exclusion, and de-duplication
 
 All sources are pooled into a single bicycle training set and a single
-pedestrian training set. Data Portal sites falling within a short distance of an existing training site are removed to avoid duplicate observations of the same location; records lacking coordinates or a usable volume are dropped. The Caltrans sites are particularly helpful because they are predominantly low-volume, they broaden the training distribution toward the quiet majority of the network—the areas that count programs typically miss, and a recognized source of over-prediction error in the literature.
+pedestrian training set. Data Portal bicycle sites within 30 m of a Miah et al. bicycle site are removed to avoid duplicate observations of the same location. Data Portal pedestrian sites are kept. Most count people walking along a street or path, while the Griswold et al. sites count crossings at intersections, so the two measure different things. Records lacking coordinates or a usable volume are dropped. The Caltrans sites are particularly helpful because they are predominantly low-volume, a recognized source of over-prediction error in the literature.
 
 ### Temporal expansion of short counts
 
-Count durations range from a few hours to a full year and must be scaled to a common annual-average. Short counts are expanded in two stages. A count spanning only part of a day is first scaled to a full-day total using an hour-of-day activity profile estimated from nearby or representative continuously operating counters, weighted by the specific hours each short count observed. The resulting daily estimates are then adjusted for seasonality so that every site expresses an annual average daily volume. Sources already supplied as annual estimates (the bicycle AADT and pedestrian exposure datasets) enter directly without further expansion.
+Count durations range from a few hours to a full year and must be scaled to a common annual-average. Short counts are expanded in two stages. A count spanning only part of a day is first scaled to a full-day total. The scaling uses a statewide hour-of-day profile built from the Data Portal's permanent counters, with separate profiles by mode, by trail or street, and by weekday or weekend. Each count is divided by the profile's share of the hours it observed. The resulting daily estimates are then adjusted for seasonality with monthly factors built from each source's own continuous counters, separately for northern and southern California (Data Portal) and for coastal and inland sites (Caltrans). Each year of a multi-year counter is treated as its own site-year when building the factors, so that every site has an annual average daily volume. Sources already supplied as annual estimates (the bicycle AADT and pedestrian exposure datasets) are not expanded.
 
 ### Snapping counts to the network
 

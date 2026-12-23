@@ -95,15 +95,17 @@ process_caltrans_counts <- function(file_list, mode) {
       "inland", "coast"
     ))
 
-  # Identify control stations per cluster: all sites with >= 9 months of data.
+  # Identify control stations per cluster: all site-years with >= 9 months of data.
+  # Site-year is the unit: multi-year sites have 12 months per year, not 24+.
   site_month_counts <- monthly_avgs %>%
-    count(spatial_id) %>%
-    left_join(site_coords %>% select(spatial_id, cluster), by = "spatial_id")
+    count(spatial_id, year) %>%
+    left_join(site_coords %>% select(spatial_id, cluster), by = "spatial_id") %>%
+    mutate(spatial_id = paste(spatial_id, year))
 
   control_coast  <- site_month_counts %>% filter(cluster == "coast",  n >= 9) %>% pull(spatial_id)
   control_inland <- site_month_counts %>% filter(cluster == "inland", n >= 9) %>% pull(spatial_id)
 
-  message("Control sites (>=9 months) -- coast: ", length(control_coast),
+  message("Control site-years (>=9 months) -- coast: ", length(control_coast),
           ", inland: ", length(control_inland))
 
   # Calculate Seasonality (one curve per cluster)
@@ -115,7 +117,9 @@ process_caltrans_counts <- function(file_list, mode) {
   #         months, recompute a corrected annual mean, then derive monthly factors.
   # All sites (12-month and corrected <12-month) are then averaged per month.
   make_curve <- function(control_ids) {
-    data <- monthly_avgs %>% filter(spatial_id %in% control_ids)
+    data <- monthly_avgs %>% mutate(spatial_id = paste(spatial_id, year)) %>%   # site-year ids, as in site_month_counts
+      filter(spatial_id %in% control_ids) %>%
+      group_by(spatial_id) %>% filter(mean(madt) > 0) %>% ungroup()   # drop dead-counter site-years (all-zero months -> 0/0 -> NA curve)
 
     # 1: unbiased preliminary curve from 12-month sites
     full_sites <- site_month_counts %>%
@@ -207,17 +211,18 @@ process_caltrans_counts <- function(file_list, mode) {
 #' Load & Expand CAT Data Portal Counts (catdataportal.berkeley.edu export)
 #'
 #' Reads the gzipped per-(year/agency/mode) CSVs, decodes them via the
-#' counts_zip_metadata.csv manifest, expands hourly-interval volumes to an annual
+#' counts_zip_metadata.csv, expands hourly-interval volumes to an annual
 #' average (AADT) using the same internal-seasonality method as
 #' process_caltrans_counts (no external/bike-only factor files, no Strava
-#' dependency), de-duplicates against the existing UCB count sites, and emits the
+#' dependency), de-duplicates against the existing UCB count sites, and creates the
 #' pipeline count schema plus a `location_type` flag (Trail / Mid-block /
 #' Intersection / Historical) that Track B uses to identify off-street paths.
 #'
 #' @param catdp_dir   Folder containing the *.csv.gz files + counts_zip_metadata.csv
-#' @param ucb_sites   Optional data frame of existing sites with `lat`,`lon`
-#'                    (e.g. bind_rows of ucb_bike_clean/ucb_ped_clean) used to drop
-#'                    CAT sites within `dedup_dist_m` of an existing UCB site.
+#' @param ucb_sites   Optional data frame of existing UCB bike sites with `lat`,`lon`
+#'                    (ucb_bike_clean) used to drop CAT bike sites within
+#'                    `dedup_dist_m` of a UCB bike site. CAT ped sites are not
+#'                    de-duplicated (CAT screenlines vs UCB crossings differ).
 #' @param dedup_dist_m Distance threshold (meters, CRS 3310) for treating a CAT
 #'                    site as a duplicate of a UCB site. Default 30 m.
 load_catportal_counts <- function(catdp_dir, ucb_sites = NULL, dedup_dist_m = 30) {
@@ -235,7 +240,7 @@ load_catportal_counts <- function(catdp_dir, ucb_sites = NULL, dedup_dist_m = 30
   # --- Read all selected files, keeping only the needed columns ----------
   read_one <- function(fn, mode_label) {
     p <- file.path(catdp_dir, fn)
-    if (!file.exists(p)) return(NULL)
+    if (!file.exists(p)) stop("CAT file listed in metadata not found: ", p)
     d <- tryCatch(
       read_csv(p, show_col_types = FALSE, progress = FALSE,
                col_types = cols_only(
@@ -254,22 +259,7 @@ load_catportal_counts <- function(catdp_dir, ucb_sites = NULL, dedup_dist_m = 30
     d
   }
   raw <- map2_dfr(meta$Filename, meta$mode, read_one)
-  if (nrow(raw) == 0) return(tibble())
-
-  # Drop CAT's copy of the Caltrans continuous counters. CAT ingested a 2023 copy
-  # of Caltrans' permanent counters (agency_name == "Caltrans"), identical leg
-  # volumes but with inverted direction labels. Those sites already enter the
-  # pipeline via caltrans_*_clean (authoritative, full-year), so keeping the CAT
-  # copy double-counts ~30 sites. Caltrans is kept; the CAT copies are dropped
-  # here at the row level. Best guess is CATDP has the ecocounter data, and Caltrans
-  # data blends ecocounter with computer vision data...need to ask Mintu and Julia.
-  if ("agency_name" %in% names(raw)) {
-    n0 <- nrow(raw)
-    raw <- raw %>% filter(!agency_name %in% "Caltrans")
-    message(sprintf("...CAT Portal: dropped %d Caltrans-agency rows (dup of caltrans_*_clean)",
-                    n0 - nrow(raw)))
-    if (nrow(raw) == 0) return(tibble())
-  }
+  if (nrow(raw) == 0) stop("No CAT bike/ped rows read from ", catdp_dir)
 
   # Tag each row with its collection method (permanent vs human-observation).
   raw <- raw %>%
@@ -307,18 +297,42 @@ load_catportal_counts <- function(catdp_dir, ucb_sites = NULL, dedup_dist_m = 30
   # fraction of the hours it actually observed. Validated on held-out permanent
   # counters: ~unbiased (median error -4% bike / -16% ped), MAPE ~76%/49% per count.
   # HOD profile derived ONLY from permanent counters (full 24 h coverage).
+  # Trail counters have a recreational (late-morning) HOD shape; expand street counts with street profiles only.
+  raw <- raw %>% mutate(hod_stratum = if_else(location_type %in% "Trail", "trail", "street"))
   hod_profile <- raw %>%
     filter(method == "Permanent automated counter", !is.na(hour)) %>%
-    group_by(mode, daytype, hour) %>%
+    group_by(mode, hod_stratum, daytype, hour) %>%
     summarize(v = sum(volume, na.rm = TRUE), .groups = "drop_last") %>%
     mutate(hod_frac = v / sum(v)) %>%
     ungroup() %>%
-    select(mode, daytype, hour, hod_frac)
+    select(mode, hod_stratum, daytype, hour, hod_frac)
+
+  # Every mode x stratum with counts needs a full 24 h x weekday/weekend profile from statewide
+  # continuous count data. If not, stop to figure out why. CATDP as of 12/07/2026 has mode 
+  # (bike, ped) by stratum (trail, street) by full 24hr weekday/weekend so this shouldn't 
+  # catch anything unless data is filtered earlier.
+  prof_n <- hod_profile %>% count(mode, hod_stratum, name = "n_prof")
+  bad    <- raw %>% distinct(mode, hod_stratum) %>% left_join(prof_n, by = c("mode", "hod_stratum")) %>%
+    filter(is.na(n_prof) | n_prof < 48)
+  if (nrow(bad) > 0)
+    stop("HOD profile incomplete for: ", paste(bad$mode, bad$hod_stratum, collapse = ", "),
+         " -- no permanent counter coverage in this CAT export")
+
+  # Drop AFTER building hod_profile: the Caltrans copy is valid for the HOD shape 
+  # Drop CAT's copy of the Caltrans continuous counters.Those sites already enter the
+  # pipeline via caltrans_*_clean (full-year), so keeping the CAT copy double-counts.
+  if ("agency_name" %in% names(raw)) {
+    n0 <- nrow(raw)
+    raw <- raw %>% filter(!agency_name %in% "Caltrans")
+    message(sprintf("...CAT Portal: dropped %d Caltrans-agency rows (dup of caltrans_*_clean)",
+                    n0 - nrow(raw)))
+    if (nrow(raw) == 0) return(tibble())
+  }
 
   # Coverage fraction observed per site-day = sum of HOD fractions for its hours.
   site_day_cov <- raw %>%
-    distinct(spatial_id, mode, daytype, date, hour) %>%
-    left_join(hod_profile, by = c("mode", "daytype", "hour")) %>%
+    distinct(spatial_id, mode, hod_stratum, daytype, date, hour) %>%
+    left_join(hod_profile, by = c("mode", "hod_stratum", "daytype", "hour")) %>%
     group_by(spatial_id, mode, date) %>%
     summarize(cov_frac = sum(hod_frac, na.rm = TRUE), n_hours = n(), .groups = "drop") %>%
     mutate(cov_frac = pmax(cov_frac, 0.02))   # floor to avoid extreme inflation
@@ -390,6 +404,13 @@ load_catportal_counts <- function(catdp_dir, ucb_sites = NULL, dedup_dist_m = 30
     left_join(site_coords_cat %>% select(spatial_id, cluster), by = "spatial_id") %>%
     group_by(mode, cluster) %>%
     group_modify(function(df, key) {
+      # site-year as the unit: multi-year sites have 12 months per year
+      df <- df %>% 
+        mutate(spatial_id = paste(spatial_id, year)) %>%  
+      # drop empty counter site-years
+        group_by(spatial_id) %>% 
+        filter(mean(madt) > 0) %>% 
+        ungroup()  
       smc <- df %>% count(spatial_id)
       full_ids    <- smc %>% filter(n == 12) %>% pull(spatial_id)
       control_ids <- smc %>% filter(n >= 9)  %>% pull(spatial_id)
@@ -477,8 +498,9 @@ load_catportal_counts <- function(catdp_dir, ucb_sites = NULL, dedup_dist_m = 30
 
     nn_idx  <- st_nearest_feature(cat_sf, ucb_sf)
     nn_dist <- as.numeric(st_distance(cat_sf, ucb_sf[nn_idx, ], by_element = TRUE))
-    keep <- nn_dist > dedup_dist_m
 
+    # ped: CAT screenlines and UCB crossings are different measures
+    keep <- nn_dist > dedup_dist_m | final_aadt$mode != "bike"  
     message(sprintf("...CAT Portal: dropped %d/%d sites within %dm of a UCB site",
                     sum(!keep), length(keep), dedup_dist_m))
     final_aadt <- final_aadt[keep, ]
